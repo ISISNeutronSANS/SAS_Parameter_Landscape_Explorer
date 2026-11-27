@@ -1,0 +1,12 @@
+numpy
+scipy
+matplotlib
+plotly
+dash
+scikit-learn
+umap-learn
+h5py
+reportlab
+
+[test]
+pytest
