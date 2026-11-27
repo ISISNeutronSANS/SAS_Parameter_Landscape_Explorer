@@ -10,6 +10,7 @@ Provides 4 main tabs:
 from __future__ import annotations
 
 import base64
+import glob
 import io
 import json
 import os
@@ -35,8 +36,45 @@ from ..visualization.plots import (
 )
 from ..io.export import export_to_hdf5, export_to_pdf
 
-# In-memory session store for large numpy arrays
+# In-memory session store for active datasets and landscape calculations
 SESSION_CACHE: Dict[str, Any] = {}
+
+
+def find_example_data_files() -> List[Tuple[str, str]]:
+    """Locate built-in 1D SAS data files in sasmodels example directory."""
+    examples = []
+    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "sasmodels", "example"))
+    if os.path.exists(base_dir):
+        dat_files = glob.glob(os.path.join(base_dir, "09319*.dat"))
+        for f in sorted(dat_files):
+            examples.append((os.path.basename(f), f))
+    if not examples:
+        examples = [("093191_201.dat (ILL D22)", os.path.join(base_dir, "093191_201.dat"))]
+    return examples
+
+
+def parse_uploaded_data(contents: str, filename: str):
+    """
+    Parse uploaded file content into SasmodelsData1D using sasdata and robust ASCII fallback.
+    """
+    content_type, content_string = contents.split(",")
+    decoded = base64.b64decode(content_string)
+    suffix = os.path.splitext(filename)[1] or ".dat"
+
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(decoded)
+        tmp_path = tmp.name
+
+    try:
+        data_obj = prepare_sas_data(tmp_path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+    return data_obj
 
 
 def create_app() -> dash.Dash:
@@ -47,7 +85,10 @@ def create_app() -> dash.Dash:
         suppress_callback_exceptions=True,
     )
 
-    # Global modern CSS styling
+    example_files = find_example_data_files()
+    example_options = [{"label": f" {label}", "value": path} for label, path in example_files]
+    default_example = example_files[0][1] if example_files else ""
+
     app_layout = html.Div(
         style={
             "fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
@@ -129,14 +170,14 @@ def create_app() -> dash.Dash:
                     # Left Sidebar Controls
                     html.Aside(
                         style={
-                            "width": "320px",
+                            "width": "330px",
                             "backgroundColor": "#ffffff",
                             "borderRight": "1px solid #e2e8f0",
                             "padding": "20px",
                             "boxSizing": "border-box",
                             "display": "flex",
                             "flexDirection": "column",
-                            "gap": "18px",
+                            "gap": "16px",
                         },
                         children=[
                             # Model Selector
@@ -157,48 +198,93 @@ def create_app() -> dash.Dash:
                                     ),
                                 ]
                             ),
-                            # Data Source
+                            # Data Source Selector
                             html.Div(
                                 children=[
-                                    html.Label("Data Source", style={"fontWeight": "600", "fontSize": "13px", "display": "block", "marginBottom": "6px"}),
+                                    html.Label("Experiment Data Source", style={"fontWeight": "600", "fontSize": "13px", "display": "block", "marginBottom": "6px"}),
                                     dcc.RadioItems(
                                         id="data-source-radio",
                                         options=[
-                                            {"label": "Synthetic Benchmark", "value": "synthetic"},
-                                            {"label": "Upload SAS Data File", "value": "upload"},
+                                            {"label": " Synthetic Benchmark", "value": "synthetic"},
+                                            {"label": " Example SAS Data File", "value": "example"},
+                                            {"label": " Upload Custom File (.dat, .txt)", "value": "upload"},
                                         ],
                                         value="synthetic",
                                         labelStyle={"display": "block", "fontSize": "13px", "marginBottom": "4px"},
                                     ),
+                                    # Example Dropdown Container
+                                    html.Div(
+                                        id="example-container",
+                                        style={"display": "none", "marginTop": "8px"},
+                                        children=[
+                                            dcc.Dropdown(
+                                                id="example-data-dropdown",
+                                                options=example_options,
+                                                value=default_example,
+                                                clearable=False,
+                                                style={"fontSize": "12px"},
+                                            ),
+                                        ],
+                                    ),
+                                    # Upload Container
                                     html.Div(
                                         id="upload-container",
                                         style={"display": "none", "marginTop": "8px"},
                                         children=[
                                             dcc.Upload(
                                                 id="upload-data",
-                                                children=html.Div(["Drag & Drop or ", html.A("Browse File (.dat, .txt)")]),
+                                                children=html.Div(["Drag & Drop or ", html.A("Browse SAS Data File")]),
                                                 style={
                                                     "width": "100%",
-                                                    "height": "50px",
-                                                    "lineHeight": "50px",
-                                                    "borderWidth": "1px",
+                                                    "height": "52px",
+                                                    "lineHeight": "52px",
+                                                    "borderWidth": "1.5px",
                                                     "borderStyle": "dashed",
                                                     "borderColor": "#cbd5e1",
                                                     "borderRadius": "6px",
                                                     "textAlign": "center",
                                                     "fontSize": "12px",
                                                     "color": "#64748b",
+                                                    "cursor": "pointer",
+                                                    "backgroundColor": "#f8fafc",
                                                 },
                                             ),
-                                            html.Div(id="upload-filename", style={"fontSize": "11px", "color": "#10b981", "marginTop": "4px"}),
+                                            html.Div(id="upload-filename", style={"fontSize": "11px", "color": "#059669", "marginTop": "4px", "fontWeight": "500"}),
                                         ],
                                     ),
                                 ]
                             ),
+                            # Active Experiment Info Badge in Sidebar
+                            html.Div(
+                                id="active-experiment-badge",
+                                style={
+                                    "padding": "10px 12px",
+                                    "backgroundColor": "#f1f5f9",
+                                    "borderRadius": "6px",
+                                    "border": "1px solid #e2e8f0",
+                                    "fontSize": "12px",
+                                },
+                                children=[
+                                    html.Div("Active Experiment:", style={"fontWeight": "600", "color": "#475569"}),
+                                    html.Div(id="active-experiment-label", style={"color": "#0f172a", "fontWeight": "600", "marginTop": "2px"}),
+                                ],
+                            ),
                             # Parameters to Fit Checklist
                             html.Div(
                                 children=[
-                                    html.Label("Fitted Parameters", style={"fontWeight": "600", "fontSize": "13px", "display": "block", "marginBottom": "6px"}),
+                                    html.Div(
+                                        style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "6px"},
+                                        children=[
+                                            html.Label("Fitted Parameters (All 1D)", style={"fontWeight": "600", "fontSize": "13px"}),
+                                            html.Div(
+                                                style={"display": "flex", "gap": "6px"},
+                                                children=[
+                                                    html.Button("Select All", id="btn-select-all-params", style={"fontSize": "11px", "padding": "2px 6px", "cursor": "pointer", "borderRadius": "4px", "border": "1px solid #cbd5e1", "backgroundColor": "#f1f5f9"}),
+                                                    html.Button("Clear", id="btn-clear-all-params", style={"fontSize": "11px", "padding": "2px 6px", "cursor": "pointer", "borderRadius": "4px", "border": "1px solid #cbd5e1", "backgroundColor": "#f1f5f9"}),
+                                                ],
+                                            ),
+                                        ],
+                                    ),
                                     dcc.Checklist(
                                         id="params-checklist",
                                         options=[],
@@ -256,7 +342,7 @@ def create_app() -> dash.Dash:
                                     "fontSize": "14px",
                                     "fontWeight": "600",
                                     "cursor": "pointer",
-                                    "marginTop": "8px",
+                                    "marginTop": "4px",
                                     "boxShadow": "0 2px 4px rgba(16, 185, 129, 0.2)",
                                 },
                             ),
@@ -264,7 +350,7 @@ def create_app() -> dash.Dash:
                             dcc.Loading(
                                 id="loading-spinner",
                                 type="circle",
-                                children=html.Div(id="status-output", style={"fontSize": "12px", "color": "#64748b", "textAlign": "center"}),
+                                children=html.Div(id="status-output", style={"fontSize": "12px", "color": "#059669", "fontWeight": "500", "textAlign": "center"}),
                             ),
                         ],
                     ),
@@ -316,22 +402,15 @@ def create_app() -> dash.Dash:
     # --- Callbacks ---
 
     @app.callback(
-        Output("upload-container", "style"),
+        [Output("upload-container", "style"), Output("example-container", "style")],
         Input("data-source-radio", "value"),
     )
-    def toggle_upload_visibility(source_type):
+    def toggle_data_source_visibility(source_type):
         if source_type == "upload":
-            return {"display": "block", "marginTop": "8px"}
-        return {"display": "none"}
-
-    @app.callback(
-        Output("upload-filename", "children"),
-        Input("upload-data", "filename"),
-    )
-    def update_uploaded_filename(filename):
-        if filename:
-            return f"Loaded: {filename}"
-        return ""
+            return {"display": "block", "marginTop": "8px"}, {"display": "none"}
+        elif source_type == "example":
+            return {"display": "none"}, {"display": "block", "marginTop": "8px"}
+        return {"display": "none"}, {"display": "none"}
 
     @app.callback(
         Output("delta-chi2-label", "children"),
@@ -349,34 +428,49 @@ def create_app() -> dash.Dash:
 
     @app.callback(
         [Output("params-checklist", "options"), Output("params-checklist", "value")],
-        Input("model-dropdown", "value"),
+        [
+            Input("model-dropdown", "value"),
+            Input("btn-select-all-params", "n_clicks"),
+            Input("btn-clear-all-params", "n_clicks"),
+        ],
+        State("params-checklist", "options"),
     )
-    def update_parameters_for_model(model_name):
+    def update_parameters_for_model(model_name, n_select, n_clear, current_options):
         ev = ModelEvaluator(model_name)
-        candidates = [
-            p
-            for p in ev.default_params.keys()
-            if not p.endswith("_pd") and not p.endswith("_pd_n") and not p.endswith("_pd_nsigma") and "sld" not in p
-        ]
-        # Always prioritize primary geometrical parameters + scale
+        # Consider all available 1D parameters as fitable
+        candidates = ev.get_fitable_1d_parameters()
         options = [{"label": f" {p}", "value": p} for p in candidates]
-        default_selected = [p for p in candidates if p in ["radius", "length", "scale", "radius_polar", "radius_equatorial", "thickness"]]
-        if not default_selected and candidates:
-            default_selected = candidates[:2]
-        return options, default_selected
 
+        try:
+            triggered = callback_context.triggered[0]["prop_id"] if callback_context.triggered else ""
+        except Exception:
+            triggered = ""
+
+        if triggered.startswith("btn-clear-all"):
+            return options, []
+
+        # By default (and on select all or model change): all available 1D parameters are selected
+        return options, candidates.copy()
+
+    # Central Callback: Updates experiment when file loaded OR runs landscape fit
     @app.callback(
         [
             Output("status-output", "children"),
             Output("verdict-banner", "style"),
             Output("verdict-text", "children"),
+            Output("upload-filename", "children"),
+            Output("active-experiment-label", "children"),
             Output("session-id", "data"),
         ],
-        Input("btn-run-analysis", "n_clicks"),
         [
-            State("model-dropdown", "value"),
-            State("data-source-radio", "value"),
-            State("upload-data", "contents"),
+            Input("btn-run-analysis", "n_clicks"),
+            Input("upload-data", "contents"),
+            Input("example-data-dropdown", "value"),
+            Input("data-source-radio", "value"),
+            Input("model-dropdown", "value"),
+        ],
+        [
+            State("upload-data", "filename"),
             State("params-checklist", "value"),
             State("delta-chi2-slider", "value"),
             State("samples-slider", "value"),
@@ -384,43 +478,110 @@ def create_app() -> dash.Dash:
         ],
         prevent_initial_call=False,
     )
-    def run_fitting_and_sampling(n_clicks, model_name, data_source, upload_contents, selected_params, delta_chi2, n_samples, session_id):
-        # Prepare data
+    def manage_experiment_and_fitting(
+        n_clicks,
+        upload_contents,
+        example_path,
+        data_source,
+        model_name,
+        upload_filename,
+        selected_params,
+        delta_chi2,
+        n_samples,
+        session_id,
+    ):
+        try:
+            triggered_prop = callback_context.triggered[0]["prop_id"] if callback_context.triggered else ""
+        except Exception:
+            triggered_prop = ""
+
+        # Determine active data object and label
         data_obj = None
-        if data_source == "upload" and upload_contents:
+        data_label = "Synthetic Benchmark"
+        upload_status = ""
+
+        # Retrieve cached data if available and switching model or running fit
+        cached = SESSION_CACHE.get(session_id, {})
+        active_data = cached.get("active_data", None)
+        active_label = cached.get("data_label", "Synthetic Benchmark")
+
+        if (triggered_prop.startswith("upload-data") or data_source == "upload") and upload_contents:
             try:
-                content_type, content_string = upload_contents.split(",")
-                decoded = base64.b64decode(content_string).decode("utf-8")
-                lines = [line.strip() for line in decoded.splitlines() if line.strip() and not line.startswith("#")]
-                arr = np.genfromtxt(io.StringIO("\n".join(lines)))
-                data_obj = prepare_sas_data(arr)
-            except Exception:
+                data_obj = parse_uploaded_data(upload_contents, upload_filename or "uploaded.dat")
+                data_label = upload_filename or "uploaded.dat"
+                upload_status = f"✅ Loaded: {data_label} ({len(data_obj.x)} pts)"
+            except Exception as e:
+                return (
+                    f"❌ Error parsing {upload_filename}: {e}",
+                    {"display": "none"},
+                    "",
+                    f"❌ Error: {upload_filename}",
+                    active_label,
+                    session_id,
+                )
+
+        elif (triggered_prop.startswith("example-data") or data_source == "example") and example_path and os.path.exists(example_path):
+            try:
+                data_obj = prepare_sas_data(example_path)
+                data_label = os.path.basename(example_path)
+            except Exception as e:
                 data_obj = None
+                data_label = "Synthetic Benchmark"
 
+        elif data_source == "synthetic":
+            data_obj = None
+            data_label = f"Synthetic {model_name.upper()} Benchmark"
+
+        else:
+            # Triggered by run button or model change or initial load
+            if data_source == "upload" and active_data is not None:
+                data_obj = active_data
+                data_label = active_label
+            elif data_source == "example" and example_path and os.path.exists(example_path):
+                data_obj = prepare_sas_data(example_path)
+                data_label = os.path.basename(example_path)
+            else:
+                data_obj = active_data if (data_source == "upload" and active_data is not None) else None
+                if data_obj is None:
+                    data_label = f"Synthetic {model_name.upper()} Benchmark"
+
+        # Create evaluator with active experiment
         ev = ModelEvaluator(model_name, data=data_obj)
+        data_label_display = f"{data_label} ({len(ev.data.x)} pts)"
 
-        fit_params = selected_params if selected_params else ["radius", "scale"]
-        # Ensure fit_params valid
-        fit_params = [p for p in fit_params if p in ev.default_params]
+        # Prepare parameters to fit (all available 1D parameters)
+        fitable_1d = ev.get_fitable_1d_parameters()
+        fit_params = [p for p in selected_params if p in fitable_1d] if selected_params else fitable_1d.copy()
         if not fit_params:
-            fit_params = [list(ev.default_params.keys())[0]]
+            fit_params = fitable_1d.copy()
 
         sampler = LandscapeSampler(ev, fit_params=fit_params)
-        fit_res = sampler.fit()
 
-        # Sample manifold
-        samples, chi2s = sampler.sample_manifold(fit_res, delta_chi2=delta_chi2, n_samples=n_samples)
+        # If user explicitly clicked Run Fit, run full sampling; otherwise run quick fit & sampling
+        is_deep_run = triggered_prop.startswith("btn-run-analysis") or (bool(n_clicks) and not triggered_prop.startswith("upload") and not triggered_prop.startswith("example") and not triggered_prop.startswith("data-source") and not triggered_prop.startswith("model"))
+        sample_count = n_samples if is_deep_run else min(300, n_samples)
+
+        # Warm start initial parameters from previous best fit if model matches
+        initial_p = None
+        if cached and "fit_result" in cached and cached["fit_result"].model_name == model_name:
+            initial_p = cached["fit_result"].params.copy()
+
+        fit_res = sampler.fit(initial_params=initial_p)
+        samples, chi2s = sampler.sample_manifold(fit_res, delta_chi2=delta_chi2, n_samples=sample_count)
         ridge_info = sampler.trace_ridge_valley(fit_res, delta_chi2=delta_chi2)
 
-        # FFSAS Identifiability Metrics
-        metric = LandscapeMetric(fit_res)
+        # Synchronize evaluator default parameters with updated best fit
+        ev.default_params.update(fit_res.params)
 
-        # Compute UMAP embeddings
+        # FFSAS Identifiability Metrics & UMAP Embeddings
+        metric = LandscapeMetric(fit_res)
         embs = compute_manifold_embeddings(samples, method="UMAP")
 
         # Cache in memory
         SESSION_CACHE[session_id] = {
             "evaluator": ev,
+            "active_data": ev.data,
+            "data_label": data_label,
             "sampler": sampler,
             "fit_result": fit_res,
             "metric": metric,
@@ -440,10 +601,18 @@ def create_app() -> dash.Dash:
             "display": "block",
         }
 
+        status_msg = (
+            f"🚀 Best Fit Updated: χ²_min = {fit_res.chi2_min:.4f} ({len(samples)} manifold points)"
+            if is_deep_run
+            else f"✅ Experiment updated to: {data_label} ({len(ev.data.x)} pts). Best fit χ² = {fit_res.chi2_min:.4f}"
+        )
+
         return (
-            f"Fit Complete: χ²_min = {fit_res.chi2_min:.3f} ({len(samples)} manifold points)",
+            status_msg,
             banner_style,
             fit_res.summary_text,
+            upload_status,
+            data_label_display,
             session_id,
         )
 
@@ -459,16 +628,18 @@ def create_app() -> dash.Dash:
     )
     def render_tab_content(tab_name, status_str, selected_candidate, session_id):
         if session_id not in SESSION_CACHE:
-            return html.Div("Please click 'Run Fit & Landscape Analysis' to begin.", style={"color": "#64748b", "padding": "20px"})
+            return html.Div("Loading experiment and models...", style={"color": "#64748b", "padding": "20px"})
 
         data = SESSION_CACHE[session_id]
         ev = data["evaluator"]
+        data_label = data.get("data_label", "Active Experiment")
         fit_res = data["fit_result"]
         metric = data["metric"]
         samples = data["samples"]
         chi2s = data["chi2s"]
         embs = data["embeddings"]
         delta_chi2 = data["delta_chi2"]
+        ridge_info = data.get("ridge_info", {})
 
         # TAB 1: DATA & FIT
         if tab_name == "tab-data":
@@ -489,10 +660,123 @@ def create_app() -> dash.Dash:
                 i_test=i_test,
                 test_label=test_label,
                 model_name=fit_res.model_name.upper(),
+                fit_label=f"Best Fit (χ² = {fit_res.chi2_min:.3f})",
+            )
+
+            experiment_banner = html.Div(
+                style={
+                    "backgroundColor": "#f1f5f9",
+                    "border": "1px solid #e2e8f0",
+                    "borderRadius": "6px",
+                    "padding": "10px 14px",
+                    "marginBottom": "12px",
+                    "fontSize": "13px",
+                    "display": "flex",
+                    "justifyContent": "space-between",
+                    "alignItems": "center",
+                },
+                children=[
+                    html.Div(
+                        children=[
+                            html.B("Current Experiment: "),
+                            html.Span(f"{data_label} ", style={"color": "#2563eb", "fontWeight": "600"}),
+                            html.Span(f"| Points: {len(ev.data.x)} | Q: [{ev.data.x.min():.4g}, {ev.data.x.max():.4g}] Å⁻¹ | I: [{ev.data.y.min():.3e}, {ev.data.y.max():.3e}] cm⁻¹"),
+                        ]
+                    ),
+                    html.Div(
+                        children=[
+                            html.B("Reduced χ²: "),
+                            html.Span(f"{fit_res.chi2_min:.4f}", style={"color": "#059669", "fontWeight": "700"}),
+                        ]
+                    ),
+                ],
+            )
+
+            # Build Best Fit Parameters Summary Card
+            best_fit_rows = []
+            param_ranges = ridge_info.get("param_ranges", {})
+            for p in fit_res.param_names:
+                val = fit_res.params[p]
+                err = fit_res.std_errors.get(p, 0.0)
+                rng = param_ranges.get(p, {})
+                p_min = rng.get("min", val - err)
+                p_max = rng.get("max", val + err)
+                sens = metric.sensitivity_scores.get(p, 0.0)
+                status_cls = metric.classifications.get(p, "Fitted")
+
+                best_fit_rows.append(
+                    html.Tr(
+                        [
+                            html.Td(p, style={"padding": "8px 12px", "fontWeight": "600", "fontSize": "13px", "color": "#0f172a"}),
+                            html.Td(f"{val:.4g}", style={"padding": "8px 12px", "color": "#0f172a", "fontWeight": "700", "fontSize": "13px"}),
+                            html.Td(f"± {err:.3g}", style={"padding": "8px 12px", "color": "#64748b", "fontSize": "12px"}),
+                            html.Td(f"[{p_min:.4g} - {p_max:.4g}]", style={"padding": "8px 12px", "color": "#2563eb", "fontSize": "12px"}),
+                            html.Td(f"{sens:.2f}", style={"padding": "8px 12px", "fontSize": "12px"}),
+                            html.Td(
+                                html.Span(
+                                    status_cls,
+                                    style={
+                                        "padding": "3px 8px",
+                                        "borderRadius": "4px",
+                                        "fontSize": "11px",
+                                        "backgroundColor": "#ecfdf5" if "Well" in status_cls else ("#fef2f2" if "Sloppy" in status_cls else "#fefce8"),
+                                        "color": "#059669" if "Well" in status_cls else ("#dc2626" if "Sloppy" in status_cls else "#ca8a04"),
+                                        "fontWeight": "500",
+                                    },
+                                ),
+                                style={"padding": "8px 12px"},
+                            ),
+                        ],
+                        style={"borderBottom": "1px solid #f1f5f9"},
+                    )
+                )
+
+            best_fit_card = html.Div(
+                style={
+                    "backgroundColor": "#ffffff",
+                    "border": "1px solid #e2e8f0",
+                    "borderRadius": "8px",
+                    "padding": "16px 20px",
+                    "marginTop": "16px",
+                    "boxShadow": "0 1px 3px rgba(0,0,0,0.05)",
+                },
+                children=[
+                    html.Div(
+                        style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "12px"},
+                        children=[
+                            html.Div(
+                                style={"display": "flex", "alignItems": "center", "gap": "10px"},
+                                children=[
+                                    html.Span("🏆 Best Fit Parameters", style={"fontWeight": "700", "fontSize": "15px", "color": "#0f172a"}),
+                                    html.Span(f"χ² = {fit_res.chi2_min:.4f}", style={"backgroundColor": "#dcfce7", "color": "#15803d", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "700", "fontSize": "13px"}),
+                                ],
+                            ),
+                            html.Span("✅ Automatically Updated After Run Fit", style={"fontSize": "12px", "color": "#059669", "fontWeight": "600"}),
+                        ],
+                    ),
+                    html.Table(
+                        [
+                            html.Thead(
+                                html.Tr(
+                                    [
+                                        html.Th("Parameter", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Best Fit Value", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Standard Error (1σ)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th(f"Manifold Valley Range (Δχ² ≤ {delta_chi2})", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Sensitivity S(p)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Identifiability Status", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
+                                    ]
+                                )
+                            ),
+                            html.Tbody(best_fit_rows),
+                        ],
+                        style={"width": "100%", "borderCollapse": "collapse"},
+                    ),
+                ],
             )
 
             candidate_info = html.Div(
-                style={"marginTop": "10px", "padding": "12px", "backgroundColor": "#fffbeb", "border": "1px solid #fde68a", "borderRadius": "6px", "fontSize": "13px"},
+                style={"marginTop": "14px", "padding": "12px", "backgroundColor": "#fffbeb", "border": "1px solid #fde68a", "borderRadius": "6px", "fontSize": "13px"},
                 children=[
                     html.B("Candidate from Manifold: "),
                     html.Span(f"χ² = {selected_candidate['chi2']:.3f} | " if selected_candidate else "None selected. Click any point in the Solution Cloud tab to overlay here!"),
@@ -502,7 +786,9 @@ def create_app() -> dash.Dash:
 
             return html.Div(
                 children=[
+                    experiment_banner,
                     dcc.Graph(figure=fig_data, config={"displayModeBar": True}),
+                    best_fit_card,
                     candidate_info,
                 ]
             )
@@ -549,7 +835,6 @@ def create_app() -> dash.Dash:
             fig_corr = plot_correlation_matrix(fit_res.param_names, fit_res.correlation_matrix)
             fig_sloppy = plot_sloppy_directions(fit_res.eigenvalues, fit_res.eigenvectors, fit_res.param_names)
 
-            # Table of FFSAS Metrics
             table_rows = metric.get_summary_table()
             table_header = html.Thead(
                 html.Tr([html.Th(k, style={"padding": "8px", "borderBottom": "2px solid #cbd5e1", "textAlign": "left", "fontSize": "12px"}) for k in table_rows[0].keys()])
@@ -563,7 +848,6 @@ def create_app() -> dash.Dash:
                 ]
             )
 
-            # Scientific QA Accordion
             answers = metric.answer_scientific_questions()
             qa_elements = [
                 html.Div(
@@ -635,7 +919,6 @@ def create_app() -> dash.Dash:
         best_x = fit_res.params[param_x]
         best_y = fit_res.params[param_y]
 
-        # Determine reasonable grid span around best fit
         span_x = max(abs(best_x) * 0.4, 1.0)
         span_y = max(abs(best_y) * 0.4, 1.0)
 
@@ -644,7 +927,6 @@ def create_app() -> dash.Dash:
 
         xx, yy, zz = sampler.sample_grid_2d(param_x, param_y, x_range, y_range, grid_res=35)
         fig_contour = plot_chi2_contour(xx, yy, zz, param_x, param_y, best_x, best_y, fit_res.chi2_min, delta_chi2=delta_chi2)
-
         fig_ridge = plot_ridge_valley(samples, fit_res.param_names, param_x, param_y, fit_res.params, chi2s, delta_chi2=delta_chi2)
 
         return fig_contour, fig_ridge

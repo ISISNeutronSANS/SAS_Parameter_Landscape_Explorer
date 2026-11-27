@@ -30,6 +30,20 @@ def test_landscape_sampler_fit():
     assert np.allclose(np.diag(res.correlation_matrix), 1.0)
 
 
+def test_sampler_fits_all_available_1d_parameters_by_default():
+    """Verify that when fit_params is not specified, all available 1D parameters are fit."""
+    ev = ModelEvaluator("sphere")
+    sampler = LandscapeSampler(ev)
+    # Default should be all 5 1D parameters: radius, sld, sld_solvent, scale, background
+    assert len(sampler.fit_params) == 5
+    assert set(sampler.fit_params) == set(ev.get_fitable_1d_parameters())
+
+    res = sampler.fit()
+    assert res.success is True
+    assert res.hessian.shape == (5, 5)
+    assert len(res.eigenvalues) == 5
+
+
 def test_manifold_sampling_and_ridge_valley():
     """Verify sampling of the near-optimal solution manifold."""
     ev = ModelEvaluator("sphere")

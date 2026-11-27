@@ -60,16 +60,14 @@ class LandscapeSampler:
         """
         self.evaluator = evaluator
 
+        fitable_1d = self.evaluator.get_fitable_1d_parameters()
         if fit_params is None:
-            # Default to standard parameters, excluding fixed flags if any
-            candidates = [
-                p
-                for p in self.evaluator.default_params.keys()
-                if not p.endswith("_pd") and not p.endswith("_pd_n") and not p.endswith("_pd_nsigma")
-            ]
-            self.fit_params = candidates
+            # Default to all available 1D parameters
+            self.fit_params = fitable_1d.copy()
         else:
-            self.fit_params = list(fit_params)
+            self.fit_params = [p for p in fit_params if p in fitable_1d]
+            if not self.fit_params:
+                self.fit_params = fitable_1d.copy()
 
         self.bounds: Dict[str, Tuple[float, float]] = {}
         for p in self.fit_params:
@@ -77,13 +75,24 @@ class LandscapeSampler:
                 self.bounds[p] = bounds[p]
             elif p in self.evaluator.param_bounds:
                 b = self.evaluator.param_bounds[p]
-                # Avoid non-finite limits for optimization
-                low = max(b[0], 1e-6) if "sld" not in p and "background" not in p else b[0]
-                high = min(b[1], 1e4)
+                if "sld" in p:
+                    low = max(b[0], -20.0) if np.isfinite(b[0]) else -20.0
+                    high = min(b[1], 50.0) if np.isfinite(b[1]) else 50.0
+                elif "background" in p:
+                    low = max(b[0], 0.0) if np.isfinite(b[0]) else 0.0
+                    high = min(b[1], 1e3) if np.isfinite(b[1]) else 1e3
+                elif "scale" in p:
+                    low = max(b[0], 1e-6) if np.isfinite(b[0]) else 1e-6
+                    high = min(b[1], 1e6) if np.isfinite(b[1]) else 1e6
+                else:
+                    low = max(b[0], 1e-4) if np.isfinite(b[0]) else 1e-4
+                    high = min(b[1], 1e5) if np.isfinite(b[1]) else 1e5
                 self.bounds[p] = (low, high)
             else:
                 val = self.evaluator.default_params.get(p, 1.0)
-                self.bounds[p] = (max(0.0, val * 0.01), val * 100.0)
+                low = -20.0 if "sld" in p else (0.0 if "background" in p else max(1e-4, val * 0.01))
+                high = 50.0 if "sld" in p else (1e3 if "background" in p else val * 100.0)
+                self.bounds[p] = (low, high)
 
     def _residuals_func(self, p_vec: np.ndarray, base_params: Dict[str, float]) -> np.ndarray:
         p_dict = base_params.copy()
@@ -293,6 +302,26 @@ class LandscapeSampler:
             param_names=self.fit_params,
             n_jobs=n_jobs,
         )
+
+        # Check if sampling found a lower chi2 than initial local minimum
+        min_idx = int(np.argmin(chi2_all))
+        if chi2_all[min_idx] < fit_result.chi2_min - 1e-5:
+            better_p = {name: float(all_samples[min_idx, j]) for j, name in enumerate(self.fit_params)}
+            refined = self.fit(initial_params=better_p)
+            if refined.chi2_min < fit_result.chi2_min:
+                fit_result.params = refined.params
+                fit_result.chi2_min = refined.chi2_min
+                fit_result.chi2_sum = refined.chi2_sum
+                fit_result.residuals = refined.residuals
+                fit_result.jacobian = refined.jacobian
+                fit_result.hessian = refined.hessian
+                fit_result.covariance = refined.covariance
+                fit_result.eigenvalues = refined.eigenvalues
+                fit_result.eigenvectors = refined.eigenvectors
+                fit_result.std_errors = refined.std_errors
+                fit_result.correlation_matrix = refined.correlation_matrix
+                fit_result.stiff_directions = refined.stiff_directions
+                fit_result.sloppy_directions = refined.sloppy_directions
 
         # Filter points satisfying the manifold condition
         threshold = fit_result.chi2_min + delta_chi2

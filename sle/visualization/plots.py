@@ -29,6 +29,7 @@ def plot_data_and_fit(
     i_test: Optional[np.ndarray] = None,
     test_label: str = "Test Candidate",
     model_name: str = "Model",
+    fit_label: str = "Best Fit",
 ) -> go.Figure:
     """
     1D scattering data, best fit curve, and test curve with residuals.
@@ -62,7 +63,7 @@ def plot_data_and_fit(
             x=q,
             y=i_fit,
             mode="lines",
-            name="Best Fit",
+            name=fit_label,
             line=dict(color="#10b981", width=2.5),
         ),
         row=1,

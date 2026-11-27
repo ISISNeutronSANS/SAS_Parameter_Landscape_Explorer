@@ -1,9 +1,10 @@
 """
 Tests for sle.core.evaluator.
 Validates ModelEvaluator across sphere, cylinder, ellipsoid, and core_shell_sphere,
-as well as fast batch evaluation.
+as well as fast batch evaluation, 1D curve enforcement, and fitable parameters.
 """
 
+import os
 import numpy as np
 import pytest
 
@@ -26,6 +27,28 @@ def test_model_evaluator_supported_models(model_name):
     assert len(intensity) == len(evaluator.data.x)
     assert np.all(np.isfinite(intensity))
     assert np.all(intensity > 0)
+
+
+@pytest.mark.parametrize("model_name", ["sphere", "cylinder", "ellipsoid", "core_shell_sphere"])
+def test_all_available_1d_parameters_fitable(model_name):
+    """Verify all 1D parameters are considered fitable and 2D orientation angles are excluded."""
+    evaluator = ModelEvaluator(model_name)
+    fitable = evaluator.get_fitable_1d_parameters()
+
+    assert len(fitable) >= 5
+    assert "scale" in fitable
+    assert "background" in fitable
+    assert "theta" not in fitable
+    assert "phi" not in fitable
+    assert "psi" not in fitable
+
+
+def test_2d_detector_data_rejection():
+    """Verify that 2D detector data files are rejected in favor of 1D scattering curves."""
+    sample_2d_file = "sasmodels/example/DEC07266.DAT"
+    if os.path.exists(sample_2d_file):
+        with pytest.raises(ValueError, match="contains 2D data"):
+            prepare_sas_data(sample_2d_file)
 
 
 def test_chi2_and_residuals():

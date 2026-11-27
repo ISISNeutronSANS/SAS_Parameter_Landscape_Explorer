@@ -38,14 +38,22 @@ def prepare_sas_data(
     if isinstance(source, str):
         if not os.path.exists(source):
             raise FileNotFoundError(f"SAS data file not found: {source}")
+        loaded = None
         try:
             from sasdata.dataloader.loader import Loader
 
             loader = Loader()
             loaded = loader.load(source)
-            if not loaded:
-                raise ValueError(f"Could not load data from {source}")
+        except Exception:
+            loaded = None
+
+        if loaded:
             data_obj = loaded[0]
+            if not hasattr(data_obj, "x") or not hasattr(data_obj, "y"):
+                raise ValueError(
+                    f"File '{source}' contains 2D data ({type(data_obj).__name__}). "
+                    "Only 1D scattering curves (I(Q) vs Q) are supported."
+                )
             x = np.asarray(data_obj.x, dtype=np.float64)
             y = np.asarray(data_obj.y, dtype=np.float64)
             dy = (
@@ -58,15 +66,28 @@ def prepare_sas_data(
                 if getattr(data_obj, "dx", None) is not None
                 else None
             )
-        except Exception:
-            # Fallback for simple ASCII files
-            arr = np.loadtxt(source)
-            if arr.shape[1] < 2:
-                raise ValueError("Expected at least 2 columns (Q, I) in ASCII file.")
+        else:
+            # Fallback for ASCII files with arbitrary header text or non-standard comments
+            numeric_rows = []
+            with open(source, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    parts = line.strip().split()
+                    if not parts:
+                        continue
+                    try:
+                        row = [float(p) for p in parts[:4]]
+                        if len(row) >= 2:
+                            numeric_rows.append(row)
+                    except ValueError:
+                        continue
+            if len(numeric_rows) < 2:
+                raise ValueError(f"Could not extract numeric Q and I columns from {source}")
+            min_cols = min(len(r) for r in numeric_rows)
+            arr = np.array([r[:min_cols] for r in numeric_rows], dtype=np.float64)
             x = arr[:, 0]
             y = arr[:, 1]
-            dy = arr[:, 2] if arr.shape[1] >= 3 else None
-            dx = arr[:, 3] if arr.shape[1] >= 4 else None
+            dy = arr[:, 2] if min_cols >= 3 else None
+            dx = arr[:, 3] if min_cols >= 4 else None
 
     elif isinstance(source, SasmodelsData1D):
         x = np.asarray(source.x, dtype=np.float64)
@@ -281,6 +302,20 @@ class ModelEvaluator:
 
         self._inv_dy_sq = 1.0 / (self.data.dy ** 2)
         self._n_data = len(self.data.x)
+
+    def get_fitable_1d_parameters(self) -> List[str]:
+        """
+        Return all available parameters for 1D scattering curve evaluation,
+        excluding 2D-only orientation angles.
+        """
+        params = []
+        for p in self.model.info.parameters.kernel_parameters:
+            if getattr(p, "type", None) != "orientation":
+                params.append(p.name)
+        for p in self.model.info.parameters.common_parameters:
+            if p.name not in params:
+                params.append(p.name)
+        return params
 
     def evaluate(self, params: Optional[Dict[str, float]] = None) -> np.ndarray:
         """
