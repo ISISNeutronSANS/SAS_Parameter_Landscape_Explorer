@@ -219,8 +219,9 @@ class LandscapeMetric:
         return answers
 
     def get_summary_table(self) -> List[Dict[str, Any]]:
-        """Return a structured table of parameter metrics."""
+        """Return a structured table of parameter metrics including fixed parameters."""
         table = []
+        # 1. Fitted parameters
         for name in self.param_names:
             table.append(
                 {
@@ -230,6 +231,21 @@ class LandscapeMetric:
                     "Sensitivity Score (0-1)": float(self.sensitivity_scores[name]),
                     "Local Curvature": float(self.curvatures[name]),
                     "Classification": self.classifications[name],
+                    "Fitted": True,
+                }
+            )
+        # 2. Fixed (unticked) parameters held constant
+        fixed_p = getattr(self.result, "fixed_params", {})
+        for name, val in fixed_p.items():
+            table.append(
+                {
+                    "Parameter": name,
+                    "Best Fit": float(val),
+                    "Std Error": 0.0,
+                    "Sensitivity Score (0-1)": 0.0,
+                    "Local Curvature": 0.0,
+                    "Classification": "Fixed (Held Constant)",
+                    "Fitted": False,
                 }
             )
         return table

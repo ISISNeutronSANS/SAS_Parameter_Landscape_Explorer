@@ -45,20 +45,32 @@ def test_sampler_fits_all_available_1d_parameters_by_default():
 
 
 def test_manifold_sampling_and_ridge_valley():
-    """Verify sampling of the near-optimal solution manifold."""
+    """Verify sampling of the near-optimal solution manifold targeting chi2 < 12 and chi2 < 100."""
     ev = ModelEvaluator("sphere")
     sampler = LandscapeSampler(ev, fit_params=["radius", "scale"])
     res = sampler.fit()
 
-    samples, chi2s = sampler.sample_manifold(res, delta_chi2=1.0, n_samples=300)
+    samples, chi2s = sampler.sample_manifold(res, target_chi2=12.0, max_chi2=100.0, n_samples=300)
     assert len(samples) > 0
     assert len(chi2s) == len(samples)
-    assert np.all(chi2s <= res.chi2_min + 1.0 + 1e-4)
+    assert np.all(chi2s <= 100.0)
+    assert res.n_under_12 > 0
+    assert res.n_under_100 > 0
 
     valley_info = sampler.trace_ridge_valley(res, delta_chi2=1.0)
     assert "summary" in valley_info
     assert "radius" in valley_info["param_ranges"]
     assert len(res.summary_text) > 0
+
+
+def test_global_basin_search():
+    """Verify global basin search discovers broad parameter space."""
+    ev = ModelEvaluator("sphere")
+    sampler = LandscapeSampler(ev, fit_params=["radius", "scale"])
+    cands, c_vals, best_p = sampler.global_basin_search(n_samples=500, target_chi2=100.0)
+    assert best_p is not None
+    assert "radius" in best_p
+    assert "scale" in best_p
 
 
 def test_sample_grid_2d():
@@ -72,3 +84,50 @@ def test_sample_grid_2d():
     assert yy.shape == (15, 15)
     assert zz.shape == (15, 15)
     assert np.all(np.isfinite(zz))
+
+
+def test_sphere_80_dataset_fit():
+    """Verify global basin search and fitting recovers radius=80 Å and chi2 < 12 on sphere_80.txt."""
+    import os
+    from sle.core.evaluator import prepare_sas_data
+
+    path = "sphere_80.txt"
+    if os.path.exists(path):
+        data = prepare_sas_data(path)
+        ev = ModelEvaluator("sphere", data=data)
+        sampler = LandscapeSampler(ev)
+
+        # Global basin search to locate the correct parameter range
+        _, _, best_p = sampler.global_basin_search(n_samples=500)
+        assert best_p is not None
+
+        res = sampler.fit(initial_params=best_p)
+        assert res.success is True
+        assert abs(res.params["radius"] - 80.0) < 0.2
+        assert res.chi2_min < 12.0
+
+        samples, chi2s = sampler.sample_manifold(res, target_chi2=12.0, max_chi2=100.0, n_samples=300)
+        assert res.n_under_12 > 0
+        assert res.n_under_100 > 0
+
+
+def test_cyl_400_20_dataset_fit():
+    """Verify fitting recovers radius=20 Å, length=400 Å and chi2 < 12 on cyl_400_20.txt."""
+    import os
+    from sle.core.evaluator import prepare_sas_data
+
+    path = "cyl_400_20.txt"
+    if os.path.exists(path):
+        data = prepare_sas_data(path)
+        ev = ModelEvaluator("cylinder", data=data)
+        sampler = LandscapeSampler(ev)
+
+        res = sampler.fit()
+        assert res.success is True
+        assert abs(res.params["radius"] - 20.0) < 0.2
+        assert abs(res.params["length"] - 400.0) < 1.0
+        assert res.chi2_min < 12.0
+
+        samples, chi2s = sampler.sample_manifold(res, target_chi2=12.0, max_chi2=100.0, n_samples=300)
+        assert res.n_under_12 > 0
+        assert res.n_under_100 > 0

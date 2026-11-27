@@ -38,6 +38,12 @@ class FitResult:
     manifold_samples: Optional[np.ndarray] = None
     manifold_chi2: Optional[np.ndarray] = None
     summary_text: str = ""
+    n_under_12: int = 0
+    n_under_100: int = 0
+    target_threshold: float = 12.0
+    basin_threshold: float = 100.0
+    all_param_names: List[str] = field(default_factory=list)
+    fixed_params: Dict[str, float] = field(default_factory=dict)
 
 
 class LandscapeSampler:
@@ -141,6 +147,18 @@ class LandscapeSampler:
         base_p = self.evaluator.default_params.copy()
         if initial_params:
             base_p.update(initial_params)
+        else:
+            # If scale is in fit_params and not provided, estimate scale from data
+            if "scale" in self.fit_params:
+                try:
+                    f0 = self.evaluator.evaluate(base_p)
+                    w = self.evaluator._inv_dy_sq
+                    y = self.evaluator.data.y
+                    denom = np.dot(f0 * f0, w)
+                    if denom > 0:
+                        base_p["scale"] = max(float(np.dot(y * f0, w) / denom), 1e-6)
+                except Exception:
+                    pass
 
         x0 = np.array([float(base_p[k]) for k in self.fit_params], dtype=np.float64)
         lower_b = np.array([self.bounds[k][0] for k in self.fit_params], dtype=np.float64)
@@ -226,6 +244,9 @@ class LandscapeSampler:
             else:
                 sloppy_dirs.append(info)
 
+        all_1d_params = self.evaluator.get_fitable_1d_parameters()
+        fixed_params = {k: float(best_params[k]) for k in all_1d_params if k not in self.fit_params}
+
         return FitResult(
             success=bool(opt_res.success),
             model_name=self.evaluator.model_name,
@@ -243,53 +264,207 @@ class LandscapeSampler:
             correlation_matrix=corr_matrix,
             stiff_directions=stiff_dirs,
             sloppy_directions=sloppy_dirs,
+            all_param_names=all_1d_params,
+            fixed_params=fixed_params,
         )
+
+    def get_data_informed_ranges(self) -> Dict[str, Tuple[float, float]]:
+        """
+        Estimate wide, physically grounded parameter search ranges from the Q and I data.
+        """
+        ranges = {}
+        q = self.evaluator.data.x
+        y = self.evaluator.data.y
+        q_min, q_max = float(np.min(q)), float(np.max(q))
+        y_min, y_max = float(np.min(y)), float(np.max(y))
+
+        # Geometric dimension limits derived from SAS resolution limits
+        r_low = max(np.pi / q_max, 2.0)
+        r_high = min(2.5 * np.pi / q_min, 3000.0)
+
+        for p in self.fit_params:
+            if "radius" in p or "length" in p or "thickness" in p:
+                ranges[p] = (r_low, r_high)
+            elif "scale" in p:
+                ranges[p] = (1e-4, 1e2)
+            elif "background" in p:
+                ranges[p] = (0.0, max(y_min * 1.5, 0.1))
+            elif "sld" in p:
+                ranges[p] = (-2.0, 15.0)
+            else:
+                def_val = abs(self.evaluator.default_params.get(p, 1.0))
+                ranges[p] = (max(def_val * 0.1, 1e-4), def_val * 10.0)
+        return ranges
+
+    def global_basin_search(
+        self,
+        n_samples: int = 2000,
+        target_chi2: float = 100.0,
+        random_seed: int = 42,
+    ) -> Tuple[np.ndarray, np.ndarray, Optional[Dict[str, float]]]:
+        """
+        Explore wide parameter space using analytical dimension scanning and quasi-random
+        log-uniform sampling to discover basins where reduced χ² < 100 and ideally < 12.
+        Refines with local least-squares from the best candidate to lock onto the correct parameter range.
+        """
+        rng = np.random.default_rng(random_seed)
+        p_ranges = self.get_data_informed_ranges()
+        n_pars = len(self.fit_params)
+
+        all_candidates_list = []
+
+        # 1. Analytical scale & geometric dimension multi-grid scan
+        q = self.evaluator.data.x
+        y = self.evaluator.data.y
+        w = self.evaluator._inv_dy_sq
+        geom_params = [p for p in self.fit_params if "radius" in p or "length" in p or "thickness" in p]
+
+        if geom_params:
+            primary_p = geom_params[0]
+            low_r, high_r = p_ranges.get(primary_p, (5.0, 300.0))
+            for r_val in np.linspace(low_r, high_r, 60):
+                p_cand = self.evaluator.default_params.copy()
+                p_cand[primary_p] = float(r_val)
+                p_cand["scale"] = 1.0
+                p_cand["background"] = 0.0
+                try:
+                    f0 = self.evaluator.evaluate(p_cand)
+                    denom = np.dot(f0 * f0, w)
+                    if denom > 0:
+                        s_opt = max(float(np.dot(y * f0, w) / denom), 1e-6)
+                        row = [s_opt if k == "scale" else (r_val if k == primary_p else float(p_cand[k])) for k in self.fit_params]
+                        all_candidates_list.append(row)
+                except Exception:
+                    pass
+
+        # 2. Quasi-random log-uniform sampling across wide bounds
+        n_rand = max(n_samples - len(all_candidates_list), 200)
+        rand_cands = np.empty((n_rand, n_pars), dtype=np.float64)
+        for j, k in enumerate(self.fit_params):
+            low, high = p_ranges.get(k, self.bounds[k])
+            if "scale" in k:
+                log_low, log_high = np.log10(max(low, 1e-5)), np.log10(max(high, 1e-4))
+                rand_cands[:, j] = 10 ** rng.uniform(log_low, log_high, n_rand)
+            elif "radius" in k or "length" in k or "thickness" in k:
+                log_low, log_high = np.log10(max(low, 1.0)), np.log10(max(high, 10.0))
+                rand_cands[:, j] = 10 ** rng.uniform(log_low, log_high, n_rand)
+            else:
+                rand_cands[:, j] = rng.uniform(low, high, n_rand)
+
+        if all_candidates_list:
+            scan_arr = np.array(all_candidates_list, dtype=np.float64)
+            candidates = np.vstack([scan_arr, rand_cands])
+        else:
+            candidates = rand_cands
+
+        # Clip inside parameter bounds
+        for j, k in enumerate(self.fit_params):
+            low, high = self.bounds[k]
+            candidates[:, j] = np.clip(candidates[:, j], low, high)
+
+        chi2_vals = self.evaluator.evaluate_batch(candidates, param_names=self.fit_params)
+
+        valid_mask = np.isfinite(chi2_vals)
+        candidates = candidates[valid_mask]
+        chi2_vals = chi2_vals[valid_mask]
+
+        best_p_dict = None
+        if len(chi2_vals) > 0:
+            sort_idx = np.argsort(chi2_vals)
+            best_cand = candidates[sort_idx[0]]
+            cand_dict = {name: float(best_cand[j]) for j, name in enumerate(self.fit_params)}
+
+            try:
+                opt = self.fit(initial_params=cand_dict)
+                best_p_dict = opt.params
+            except Exception:
+                best_p_dict = cand_dict
+
+        low_mask = chi2_vals <= target_chi2
+        return candidates[low_mask], chi2_vals[low_mask], best_p_dict
 
     def sample_manifold(
         self,
         fit_result: FitResult,
+        target_chi2: Optional[float] = None,
+        max_chi2: float = 100.0,
         delta_chi2: float = 1.0,
         n_samples: int = 5000,
         random_seed: int = 42,
         n_jobs: int = 1,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Sample the best-fit manifold defined by {θ | χ²(θ) <= χ²_min + Δχ²}.
-        Combines Hessian-guided Gaussian sampling with Latin Hypercube jitter along sloppy axes.
+        Sample the parameter space broadly to locate and map regions where reduced χ² < 100
+        and ideally χ² < 12.
+
+        Blends:
+        1. Eigenmode Valley Line Walks (35%): walks along all eigenmodes out to χ² ≈ 100
+        2. Multi-Scale Inflated Covariance Cloud (45%): scales covariance up to the basin threshold
+        3. Global Physical Basin Exploration (20%): samples wide physical parameter ranges
         """
         rng = np.random.default_rng(random_seed)
         center = np.array([fit_result.params[k] for k in self.fit_params], dtype=np.float64)
         n_pars = len(self.fit_params)
 
-        # Build sampling covariance adapted to Δχ²
-        # In linear theory, Δχ² = δθ^T H δθ, so covariance scale ~ Δχ² * C
-        cov_scaled = fit_result.covariance * (delta_chi2 * 2.0)
-        # Ensure positive-definite by regularizing eigenvalues
-        ev, evec = np.linalg.eigh(cov_scaled)
-        ev = np.maximum(ev, 1e-12)
-        cov_regularized = evec @ np.diag(ev) @ evec.T
+        # Thresholds: optimal target (default 12.0 or chi2_min + delta_chi2) and broad basin (default 100.0)
+        if target_chi2 is not None:
+            opt_thresh = float(target_chi2)
+        else:
+            opt_thresh = max(fit_result.chi2_min + delta_chi2, 12.0)
 
-        # 1. Hessian Gaussian samples
-        n_gauss = int(n_samples * 0.6)
+        basin_thresh = max(opt_thresh, float(max_chi2))
+
+        all_candidate_batches = []
+
+        # 1. Eigenmode Line & Valley Walks (35% of samples)
+        n_walk = int(n_samples * 0.35)
+        all_modes = fit_result.stiff_directions + fit_result.sloppy_directions
+        n_per_mode = max(int(n_walk / max(len(all_modes), 1)), 15)
+
+        p_scale = np.max(np.abs(center)) + 1.0
+        for d in all_modes:
+            vec = np.array(d["vector"], dtype=np.float64)
+            ev_val = max(d["eigenvalue"], 1e-10)
+            # Step calibration: delta_chi2 ≈ s^2 * lambda => s_max ≈ sqrt(basin_thresh / lambda)
+            s_max = min(np.sqrt(basin_thresh / ev_val), p_scale * 5.0)
+
+            # Generate both linear and geometrically spaced steps
+            steps = np.concatenate([
+                np.linspace(-s_max, s_max, n_per_mode // 2),
+                np.geomspace(max(s_max * 0.01, 1e-4), max(s_max, 1e-3), n_per_mode // 4),
+                -np.geomspace(max(s_max * 0.01, 1e-4), max(s_max, 1e-3), n_per_mode // 4),
+            ])
+            mode_samples = center[None, :] + steps[:, None] * vec[None, :]
+            all_candidate_batches.append(mode_samples)
+
+        # 2. Multi-Scale Inflated Covariance Cloud (45% of samples)
+        n_gauss = int(n_samples * 0.45)
+        cov_scale_factor = max(basin_thresh - fit_result.chi2_min, 12.0)
+        cov_scaled = fit_result.covariance * (cov_scale_factor * 2.0)
+        ev_c, evec_c = np.linalg.eigh(cov_scaled)
+        ev_c = np.maximum(ev_c, 1e-10)
+        cov_regularized = evec_c @ np.diag(ev_c) @ evec_c.T
+
         samples_gauss = rng.multivariate_normal(center, cov_regularized, size=n_gauss)
+        all_candidate_batches.append(samples_gauss)
 
-        # 2. Sloppy direction line and box jitter
-        n_sloppy = n_samples - n_gauss
-        samples_sloppy = np.empty((n_sloppy, n_pars), dtype=np.float64)
-        for i in range(n_sloppy):
-            p_sample = center.copy()
-            # Jitter predominantly along sloppy modes
-            for sloppy in fit_result.sloppy_directions:
-                vec = np.array(sloppy["vector"])
-                ev = max(sloppy["eigenvalue"], 1e-12)
-                # scale step inversely with sqrt(lambda) up to reasonable bounds
-                step_scale = min(np.sqrt(delta_chi2 / ev), 5.0)
-                p_sample += rng.uniform(-step_scale, step_scale) * vec
-            # Add minor random noise
-            p_sample += rng.normal(0.0, 0.02 * np.abs(center) + 1e-5)
-            samples_sloppy[i] = p_sample
+        # 3. Global Physical Basin Exploration (20% of samples)
+        n_global = max(n_samples - n_walk - n_gauss, 100)
+        p_ranges = self.get_data_informed_ranges()
+        samples_global = np.empty((n_global, n_pars), dtype=np.float64)
+        for j, k in enumerate(self.fit_params):
+            low, high = p_ranges.get(k, self.bounds[k])
+            if "scale" in k:
+                l_low, l_high = np.log10(max(low, 1e-5)), np.log10(max(high, 1e-4))
+                samples_global[:, j] = 10 ** rng.uniform(l_low, l_high, n_global)
+            elif "radius" in k or "length" in k or "thickness" in k:
+                l_low, l_high = np.log10(max(low, 1.0)), np.log10(max(high, 10.0))
+                samples_global[:, j] = 10 ** rng.uniform(l_low, l_high, n_global)
+            else:
+                samples_global[:, j] = rng.uniform(low, high, n_global)
+        all_candidate_batches.append(samples_global)
 
-        all_samples = np.vstack([samples_gauss, samples_sloppy])
+        all_samples = np.vstack(all_candidate_batches)
 
         # Clip inside parameter bounds
         for j, k in enumerate(self.fit_params):
@@ -303,9 +478,9 @@ class LandscapeSampler:
             n_jobs=n_jobs,
         )
 
-        # Check if sampling found a lower chi2 than initial local minimum
+        # Auto-refinement: if any sample found lower chi2 than current minimum, update fit_result
         min_idx = int(np.argmin(chi2_all))
-        if chi2_all[min_idx] < fit_result.chi2_min - 1e-5:
+        if chi2_all[min_idx] < fit_result.chi2_min - 1e-4:
             better_p = {name: float(all_samples[min_idx, j]) for j, name in enumerate(self.fit_params)}
             refined = self.fit(initial_params=better_p)
             if refined.chi2_min < fit_result.chi2_min:
@@ -322,22 +497,31 @@ class LandscapeSampler:
                 fit_result.correlation_matrix = refined.correlation_matrix
                 fit_result.stiff_directions = refined.stiff_directions
                 fit_result.sloppy_directions = refined.sloppy_directions
+                fit_result.all_param_names = refined.all_param_names
+                fit_result.fixed_params = refined.fixed_params
 
-        # Filter points satisfying the manifold condition
-        threshold = fit_result.chi2_min + delta_chi2
-        mask = np.isfinite(chi2_all) & (chi2_all <= threshold)
+        # Filter points satisfying the basin threshold (χ² <= basin_thresh, typically <= 100)
+        mask = np.isfinite(chi2_all) & (chi2_all <= basin_thresh)
 
         if not np.any(mask):
-            # If threshold was too tight, return the top 50 lowest points
-            top_idx = np.argsort(chi2_all)[: min(50, len(chi2_all))]
+            top_idx = np.argsort(chi2_all)[: min(100, len(chi2_all))]
             mask = np.zeros(len(chi2_all), dtype=bool)
             mask[top_idx] = True
 
         accepted_samples = all_samples[mask]
         accepted_chi2 = chi2_all[mask]
 
+        # Sort by chi2 ascending (best fits first)
+        sort_order = np.argsort(accepted_chi2)
+        accepted_samples = accepted_samples[sort_order]
+        accepted_chi2 = accepted_chi2[sort_order]
+
         fit_result.manifold_samples = accepted_samples
         fit_result.manifold_chi2 = accepted_chi2
+        fit_result.n_under_12 = int(np.sum(accepted_chi2 <= 12.0))
+        fit_result.n_under_100 = int(np.sum(accepted_chi2 <= 100.0))
+        fit_result.target_threshold = opt_thresh
+        fit_result.basin_threshold = basin_thresh
 
         return accepted_samples, accepted_chi2
 
@@ -365,7 +549,6 @@ class LandscapeSampler:
 
         grid_matrix = np.column_stack([xx.flatten(), yy.flatten()])
 
-        # Set other parameters as defaults
         names = [param_x, param_y]
         chi2_flat = self.evaluator.evaluate_batch(
             grid_matrix,
@@ -379,56 +562,70 @@ class LandscapeSampler:
     def trace_ridge_valley(
         self,
         fit_result: FitResult,
-        delta_chi2: float = 0.2,
+        delta_chi2: float = 1.0,
     ) -> Dict[str, Any]:
         """
-        Quantify the best-fit manifold ranges and summarize the valley width.
-        Produces qualitative and quantitative statements like:
-        "Fit lies within a broad valley extending across radius 45-60 Å and scale 0.07-0.14
-        while preserving χ² < 1.2"
+        Quantify both the near-optimal manifold (χ² <= 12) and broad acceptable basin (χ² <= 100).
         """
         if fit_result.manifold_samples is None or len(fit_result.manifold_samples) == 0:
             self.sample_manifold(fit_result, delta_chi2=delta_chi2)
 
         samples = fit_result.manifold_samples
         chi2s = fit_result.manifold_chi2
+        n_pts = len(samples)
+
+        mask_12 = chi2s <= 12.0
+        mask_100 = chi2s <= 100.0
+
+        samples_12 = samples[mask_12] if np.any(mask_12) else samples[: min(50, n_pts)]
+        samples_100 = samples[mask_100] if np.any(mask_100) else samples
 
         param_ranges = {}
-        statements = []
+        opt_statements = []
+        basin_statements = []
 
-        threshold = fit_result.chi2_min + delta_chi2
         for i, name in enumerate(self.fit_params):
-            vals = samples[:, i]
-            p_min, p_max = float(np.min(vals)), float(np.max(vals))
-            p_best = fit_result.params[name]
-            span = p_max - p_min
-            rel_span = span / (abs(p_best) + 1e-12)
-            param_ranges[name] = {
-                "min": p_min,
-                "max": p_max,
-                "best": p_best,
-                "span": span,
-                "rel_span": rel_span,
-            }
-            if rel_span > 0.15:
-                statements.append(f"{name} [{p_min:.2f} - {p_max:.2f}] (span: {rel_span*100:.1f}%)")
+            vals_12 = samples_12[:, i]
+            vals_100 = samples_100[:, i]
 
-        if statements:
-            summary = (
-                f"Fit lies within a broad valley of equivalent solutions extending across "
-                f"{', '.join(statements)} while preserving χ² <= {threshold:.2f} "
-                f"(minimum χ² = {fit_result.chi2_min:.2f})."
-            )
-        else:
-            summary = (
-                f"Fit solution is tightly bounded: all parameters constrained within <15% variation "
-                f"at χ² <= {threshold:.2f} (minimum χ² = {fit_result.chi2_min:.2f})."
-            )
+            p_best = fit_result.params[name]
+            p_min_12, p_max_12 = float(np.min(vals_12)), float(np.max(vals_12))
+            p_min_100, p_max_100 = float(np.min(vals_100)), float(np.max(vals_100))
+
+            param_ranges[name] = {
+                "best": p_best,
+                "min_12": p_min_12,
+                "max_12": p_max_12,
+                "min_100": p_min_100,
+                "max_100": p_max_100,
+                "min": p_min_12,
+                "max": p_max_12,
+            }
+
+            span_12 = p_max_12 - p_min_12
+            rel_12 = span_12 / (abs(p_best) + 1e-12)
+            if rel_12 > 0.05:
+                opt_statements.append(f"{name} [{p_min_12:.2f} - {p_max_12:.2f}]")
+
+            span_100 = p_max_100 - p_min_100
+            rel_100 = span_100 / (abs(p_best) + 1e-12)
+            if rel_100 > 0.10:
+                basin_statements.append(f"{name} [{p_min_100:.2f} - {p_max_100:.2f}]")
+
+        n_u12 = int(np.sum(mask_12))
+        n_u100 = int(np.sum(mask_100))
+
+        summary = (
+            f"Identified {n_u12} solutions with χ² ≤ 12.0 (optimal valley: {', '.join(opt_statements) or 'compact'}) "
+            f"and {n_u100} solutions within broad basin χ² ≤ 100.0 (extending across {', '.join(basin_statements) or 'tight'}). "
+            f"Global minimum χ² = {fit_result.chi2_min:.3f}."
+        )
 
         fit_result.summary_text = summary
         return {
             "summary": summary,
-            "threshold": threshold,
+            "n_under_12": n_u12,
+            "n_under_100": n_u100,
             "param_ranges": param_ranges,
-            "n_manifold_points": len(samples),
+            "n_manifold_points": n_pts,
         }

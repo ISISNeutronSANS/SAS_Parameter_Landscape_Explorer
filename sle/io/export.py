@@ -80,12 +80,20 @@ def export_to_hdf5(
 
         # Parameters group
         p_grp = h5.create_group("parameters")
+        all_p = fit_result.all_param_names if fit_result.all_param_names else list(fit_result.params.keys())
+        p_grp.create_dataset("all_names", data=np.array(all_p, dtype="S"))
+        p_grp.create_dataset("all_values", data=np.array([fit_result.params[k] for k in all_p], dtype=np.float64))
+        p_grp.create_dataset("is_fitted", data=np.array([k in fit_result.param_names for k in all_p], dtype=bool))
         p_grp.create_dataset("names", data=np.array(fit_result.param_names, dtype="S"))
         p_grp.create_dataset("best_fit", data=np.array([fit_result.params[k] for k in fit_result.param_names], dtype=np.float64))
         p_grp.create_dataset(
             "std_errors",
             data=np.array([fit_result.std_errors.get(k, 0.0) for k in fit_result.param_names], dtype=np.float64),
         )
+        if fit_result.fixed_params:
+            f_names = list(fit_result.fixed_params.keys())
+            p_grp.create_dataset("fixed_names", data=np.array(f_names, dtype="S"))
+            p_grp.create_dataset("fixed_values", data=np.array([fit_result.fixed_params[k] for k in f_names], dtype=np.float64))
 
         # Landscape group
         l_grp = h5.create_group("landscape")
@@ -292,20 +300,21 @@ def export_to_pdf(
     if fit_result.summary_text:
         story.append(Paragraph(f"<b>Topology Verdict:</b> {fit_result.summary_text}", callout_style))
 
-    # Table 1: Parameter Fit & Identifiability Table
-    story.append(Paragraph("1. Fitted Parameters & FFSAS Identifiability Metrics", h2_style))
+    # Table 1: Parameter Fit & Identifiability Table (Fitted + Fixed)
+    story.append(Paragraph("1. Model Parameters (Fitted & Fixed) & FFSAS Metrics", h2_style))
     p_table_data = [
-        ["Parameter", "Best Fit", "Std Error", "Sensitivity (0-1)", "Local Curvature", "Status"]
+        ["Parameter", "Value", "Std Error", "Sensitivity (0-1)", "Local Curvature", "Status"]
     ]
     summary_rows = metric.get_summary_table()
     for row in summary_rows:
+        is_fit = row.get("Fitted", True)
         p_table_data.append(
             [
                 row["Parameter"],
                 f"{row['Best Fit']:.4g}",
-                f"±{row['Std Error']:.3g}",
-                f"{row['Sensitivity Score (0-1)']:.2f}",
-                f"{row['Local Curvature']:.2e}",
+                f"±{row['Std Error']:.3g}" if is_fit else "Fixed",
+                f"{row['Sensitivity Score (0-1)']:.2f}" if is_fit else "—",
+                f"{row['Local Curvature']:.2e}" if is_fit else "—",
                 row["Classification"],
             ]
         )

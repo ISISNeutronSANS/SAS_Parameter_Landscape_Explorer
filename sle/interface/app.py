@@ -297,26 +297,49 @@ def create_app() -> dash.Dash:
                             html.Div(
                                 children=[
                                     html.Label("Landscape Exploration Settings", style={"fontWeight": "600", "fontSize": "13px", "display": "block", "marginBottom": "6px"}),
-                                    html.Div(
-                                        style={"display": "flex", "justifyContent": "space-between", "fontSize": "12px", "marginBottom": "4px"},
-                                        children=[
-                                            html.Span("Manifold Tolerance Δχ²:"),
-                                            html.Span(id="delta-chi2-label", children="1.0"),
+                                    html.Label("Manifold Target Acceptance Ceiling:", style={"fontSize": "12px", "color": "#475569", "display": "block", "marginBottom": "3px"}),
+                                    dcc.Dropdown(
+                                        id="target-chi2-dropdown",
+                                        options=[
+                                            {"label": " Near-Optimal (χ² ≤ 12.0)", "value": "12"},
+                                            {"label": " Broad Basin (χ² ≤ 100.0)", "value": "100"},
+                                            {"label": " Relative (χ² ≤ χ²_min + Δχ²)", "value": "delta"},
                                         ],
+                                        value="12",
+                                        clearable=False,
+                                        style={"fontSize": "12px", "marginBottom": "8px"},
                                     ),
-                                    dcc.Slider(
-                                        id="delta-chi2-slider",
-                                        min=0.1,
-                                        max=5.0,
-                                        step=0.1,
-                                        value=1.0,
-                                        marks={0.1: "0.1", 1.0: "1.0", 3.0: "3.0", 5.0: "5.0"},
+                                    dcc.Checklist(
+                                        id="global-search-check",
+                                        options=[{"label": " Global Basin Search (Auto-find correct range)", "value": "global"}],
+                                        value=["global"],
+                                        labelStyle={"fontSize": "12px", "fontWeight": "500", "marginBottom": "8px", "color": "#1e3a8a", "display": "block"},
+                                    ),
+                                    html.Div(
+                                        id="delta-chi2-container",
+                                        children=[
+                                            html.Div(
+                                                style={"display": "flex", "justifyContent": "space-between", "fontSize": "12px", "marginBottom": "4px"},
+                                                children=[
+                                                    html.Span("Manifold Tolerance Δχ²:"),
+                                                    html.Span(id="delta-chi2-label", children="1.0"),
+                                                ],
+                                            ),
+                                            dcc.Slider(
+                                                id="delta-chi2-slider",
+                                                min=0.1,
+                                                max=20.0,
+                                                step=0.5,
+                                                value=1.0,
+                                                marks={0.1: "0.1", 5.0: "5", 12.0: "12", 20.0: "20"},
+                                            ),
+                                        ],
                                     ),
                                     html.Div(
                                         style={"display": "flex", "justifyContent": "space-between", "fontSize": "12px", "marginTop": "10px", "marginBottom": "4px"},
                                         children=[
                                             html.Span("Samples Count:"),
-                                            html.Span(id="samples-count-label", children="2000"),
+                                            html.Span(id="samples-count-label", children="2500"),
                                         ],
                                     ),
                                     dcc.Slider(
@@ -324,8 +347,8 @@ def create_app() -> dash.Dash:
                                         min=500,
                                         max=5000,
                                         step=500,
-                                        value=2000,
-                                        marks={500: "500", 2000: "2k", 5000: "5k"},
+                                        value=2500,
+                                        marks={500: "500", 2500: "2.5k", 5000: "5k"},
                                     ),
                                 ]
                             ),
@@ -474,6 +497,8 @@ def create_app() -> dash.Dash:
             State("params-checklist", "value"),
             State("delta-chi2-slider", "value"),
             State("samples-slider", "value"),
+            State("target-chi2-dropdown", "value"),
+            State("global-search-check", "value"),
             State("session-id", "data"),
         ],
         prevent_initial_call=False,
@@ -488,6 +513,8 @@ def create_app() -> dash.Dash:
         selected_params,
         delta_chi2,
         n_samples,
+        target_chi2_mode,
+        global_search_flags,
         session_id,
     ):
         try:
@@ -559,15 +586,29 @@ def create_app() -> dash.Dash:
 
         # If user explicitly clicked Run Fit, run full sampling; otherwise run quick fit & sampling
         is_deep_run = triggered_prop.startswith("btn-run-analysis") or (bool(n_clicks) and not triggered_prop.startswith("upload") and not triggered_prop.startswith("example") and not triggered_prop.startswith("data-source") and not triggered_prop.startswith("model"))
-        sample_count = n_samples if is_deep_run else min(300, n_samples)
+        sample_count = n_samples if is_deep_run else min(400, n_samples)
 
-        # Warm start initial parameters from previous best fit if model matches
+        # Determine sampling target ceiling
+        target_ceiling = 12.0 if target_chi2_mode == "12" else (100.0 if target_chi2_mode == "100" else None)
+        max_ceiling = 100.0
+
+        # Global basin search if requested on deep run to find correct range
         initial_p = None
-        if cached and "fit_result" in cached and cached["fit_result"].model_name == model_name:
+        if is_deep_run and global_search_flags and "global" in global_search_flags:
+            _, _, global_best = sampler.global_basin_search(n_samples=min(1200, n_samples), target_chi2=100.0)
+            if global_best:
+                initial_p = global_best
+        elif cached and "fit_result" in cached and cached["fit_result"].model_name == model_name:
             initial_p = cached["fit_result"].params.copy()
 
         fit_res = sampler.fit(initial_params=initial_p)
-        samples, chi2s = sampler.sample_manifold(fit_res, delta_chi2=delta_chi2, n_samples=sample_count)
+        samples, chi2s = sampler.sample_manifold(
+            fit_res,
+            target_chi2=target_ceiling,
+            max_chi2=max_ceiling,
+            delta_chi2=delta_chi2,
+            n_samples=sample_count,
+        )
         ridge_info = sampler.trace_ridge_valley(fit_res, delta_chi2=delta_chi2)
 
         # Synchronize evaluator default parameters with updated best fit
@@ -602,7 +643,7 @@ def create_app() -> dash.Dash:
         }
 
         status_msg = (
-            f"🚀 Best Fit Updated: χ²_min = {fit_res.chi2_min:.4f} ({len(samples)} manifold points)"
+            f"🚀 Best Fit: χ²_min = {fit_res.chi2_min:.4f} | {fit_res.n_under_12} pts with χ² ≤ 12 | {fit_res.n_under_100} pts with χ² ≤ 100"
             if is_deep_run
             else f"✅ Experiment updated to: {data_label} ({len(ev.data.x)} pts). Best fit χ² = {fit_res.chi2_min:.4f}"
         )
@@ -674,20 +715,24 @@ def create_app() -> dash.Dash:
                     "display": "flex",
                     "justifyContent": "space-between",
                     "alignItems": "center",
+                    "flexWrap": "wrap",
+                    "gap": "10px",
                 },
                 children=[
                     html.Div(
                         children=[
                             html.B("Current Experiment: "),
                             html.Span(f"{data_label} ", style={"color": "#2563eb", "fontWeight": "600"}),
-                            html.Span(f"| Points: {len(ev.data.x)} | Q: [{ev.data.x.min():.4g}, {ev.data.x.max():.4g}] Å⁻¹ | I: [{ev.data.y.min():.3e}, {ev.data.y.max():.3e}] cm⁻¹"),
+                            html.Span(f"| Points: {len(ev.data.x)} | Q: [{ev.data.x.min():.4g}, {ev.data.x.max():.4g}] Å⁻¹"),
                         ]
                     ),
                     html.Div(
+                        style={"display": "flex", "alignItems": "center", "gap": "10px"},
                         children=[
-                            html.B("Reduced χ²: "),
-                            html.Span(f"{fit_res.chi2_min:.4f}", style={"color": "#059669", "fontWeight": "700"}),
-                        ]
+                            html.Span(f"Reduced χ² = {fit_res.chi2_min:.4f}", style={"backgroundColor": "#dcfce7", "color": "#15803d", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "700"}),
+                            html.Span(f"{fit_res.n_under_12} pts with χ² ≤ 12", style={"backgroundColor": "#eff6ff", "color": "#1d4ed8", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "600"}),
+                            html.Span(f"{fit_res.n_under_100} pts with χ² ≤ 100", style={"backgroundColor": "#fefce8", "color": "#a16207", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "600"}),
+                        ],
                     ),
                 ],
             )
@@ -699,8 +744,10 @@ def create_app() -> dash.Dash:
                 val = fit_res.params[p]
                 err = fit_res.std_errors.get(p, 0.0)
                 rng = param_ranges.get(p, {})
-                p_min = rng.get("min", val - err)
-                p_max = rng.get("max", val + err)
+                p_min_12 = rng.get("min_12", rng.get("min", val - err))
+                p_max_12 = rng.get("max_12", rng.get("max", val + err))
+                p_min_100 = rng.get("min_100", val - 2.0 * max(err, 1e-4))
+                p_max_100 = rng.get("max_100", val + 2.0 * max(err, 1e-4))
                 sens = metric.sensitivity_scores.get(p, 0.0)
                 status_cls = metric.classifications.get(p, "Fitted")
 
@@ -710,7 +757,8 @@ def create_app() -> dash.Dash:
                             html.Td(p, style={"padding": "8px 12px", "fontWeight": "600", "fontSize": "13px", "color": "#0f172a"}),
                             html.Td(f"{val:.4g}", style={"padding": "8px 12px", "color": "#0f172a", "fontWeight": "700", "fontSize": "13px"}),
                             html.Td(f"± {err:.3g}", style={"padding": "8px 12px", "color": "#64748b", "fontSize": "12px"}),
-                            html.Td(f"[{p_min:.4g} - {p_max:.4g}]", style={"padding": "8px 12px", "color": "#2563eb", "fontSize": "12px"}),
+                            html.Td(f"[{p_min_12:.4g} - {p_max_12:.4g}]", style={"padding": "8px 12px", "color": "#2563eb", "fontWeight": "500", "fontSize": "12px"}),
+                            html.Td(f"[{p_min_100:.4g} - {p_max_100:.4g}]", style={"padding": "8px 12px", "color": "#d97706", "fontSize": "12px"}),
                             html.Td(f"{sens:.2f}", style={"padding": "8px 12px", "fontSize": "12px"}),
                             html.Td(
                                 html.Span(
@@ -731,6 +779,38 @@ def create_app() -> dash.Dash:
                     )
                 )
 
+            # Fixed / Unticked Parameters (Held Constant)
+            fixed_dict = getattr(fit_res, "fixed_params", {})
+            for p, val in fixed_dict.items():
+                best_fit_rows.append(
+                    html.Tr(
+                        [
+                            html.Td(p, style={"padding": "8px 12px", "fontWeight": "600", "fontSize": "13px", "color": "#475569"}),
+                            html.Td(f"{val:.4g}", style={"padding": "8px 12px", "color": "#475569", "fontWeight": "600", "fontSize": "13px"}),
+                            html.Td("Fixed", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px", "fontStyle": "italic"}),
+                            html.Td(f"Fixed at {val:.4g}", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
+                            html.Td(f"Fixed at {val:.4g}", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
+                            html.Td("—", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
+                            html.Td(
+                                html.Span(
+                                    "Fixed (Unticked)",
+                                    style={
+                                        "padding": "3px 8px",
+                                        "borderRadius": "4px",
+                                        "fontSize": "11px",
+                                        "backgroundColor": "#f1f5f9",
+                                        "color": "#64748b",
+                                        "fontWeight": "500",
+                                        "border": "1px solid #e2e8f0",
+                                    },
+                                ),
+                                style={"padding": "8px 12px"},
+                            ),
+                        ],
+                        style={"borderBottom": "1px solid #f1f5f9", "backgroundColor": "#fafafa"},
+                    )
+                )
+
             best_fit_card = html.Div(
                 style={
                     "backgroundColor": "#ffffff",
@@ -742,16 +822,16 @@ def create_app() -> dash.Dash:
                 },
                 children=[
                     html.Div(
-                        style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "12px"},
+                        style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "12px", "flexWrap": "wrap", "gap": "8px"},
                         children=[
                             html.Div(
                                 style={"display": "flex", "alignItems": "center", "gap": "10px"},
                                 children=[
-                                    html.Span("🏆 Best Fit Parameters", style={"fontWeight": "700", "fontSize": "15px", "color": "#0f172a"}),
+                                    html.Span(f"🏆 Model Parameters ({len(fit_res.param_names)} Fitted, {len(fixed_dict)} Fixed)", style={"fontWeight": "700", "fontSize": "15px", "color": "#0f172a"}),
                                     html.Span(f"χ² = {fit_res.chi2_min:.4f}", style={"backgroundColor": "#dcfce7", "color": "#15803d", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "700", "fontSize": "13px"}),
                                 ],
                             ),
-                            html.Span("✅ Automatically Updated After Run Fit", style={"fontSize": "12px", "color": "#059669", "fontWeight": "600"}),
+                            html.Span(f"Found {fit_res.n_under_12} pts with χ² ≤ 12 | {fit_res.n_under_100} pts with χ² ≤ 100", style={"fontSize": "12px", "color": "#059669", "fontWeight": "600"}),
                         ],
                     ),
                     html.Table(
@@ -761,10 +841,11 @@ def create_app() -> dash.Dash:
                                     [
                                         html.Th("Parameter", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Best Fit Value", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
-                                        html.Th("Standard Error (1σ)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
-                                        html.Th(f"Manifold Valley Range (Δχ² ≤ {delta_chi2})", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Error (1σ)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Near-Optimal Valley (χ² ≤ 12)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#2563eb", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Plausible Basin (χ² ≤ 100)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#d97706", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Sensitivity S(p)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
-                                        html.Th("Identifiability Status", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Status", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
                                     ]
                                 )
                             ),
