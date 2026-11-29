@@ -296,7 +296,65 @@ def create_app() -> dash.Dash:
                             # Sampling Settings
                             html.Div(
                                 children=[
-                                    html.Label("Landscape Exploration Settings", style={"fontWeight": "600", "fontSize": "13px", "display": "block", "marginBottom": "6px"}),
+                                    html.Label("Landscape Exploration & Display Choices", style={"fontWeight": "600", "fontSize": "13px", "display": "block", "marginBottom": "6px"}),
+
+                                    # Solution Display Choice: Narrow (<12), Large Basin (<100), or Custom
+                                    html.Label("Solution Display Choice:", style={"fontSize": "12px", "color": "#1e293b", "fontWeight": "600", "display": "block", "marginBottom": "4px"}),
+                                    dcc.RadioItems(
+                                        id="solution-display-choice",
+                                        options=[
+                                            {"label": " Narrow Solution (χ² < 12)", "value": "narrow"},
+                                            {"label": " Large Basin (χ² < 100)", "value": "basin"},
+                                            {"label": " Freely Selectable Range", "value": "custom"},
+                                        ],
+                                        value="narrow",
+                                        labelStyle={"display": "block", "fontSize": "12px", "marginBottom": "4px", "cursor": "pointer"},
+                                    ),
+                                    html.Div(
+                                        id="custom-range-container",
+                                        style={"display": "none", "backgroundColor": "#f8fafc", "padding": "8px 10px", "borderRadius": "6px", "border": "1px solid #e2e8f0", "marginBottom": "10px"},
+                                        children=[
+                                            html.Div(
+                                                style={"display": "flex", "alignItems": "center", "gap": "8px"},
+                                                children=[
+                                                    html.Label("Min χ²:", style={"fontSize": "11px", "color": "#475569"}),
+                                                    dcc.Input(id="custom-chi2-min", type="number", value=0.0, min=0.0, step=0.5, style={"width": "65px", "fontSize": "11px", "padding": "2px 4px"}),
+                                                    html.Label("Max χ²:", style={"fontSize": "11px", "color": "#475569"}),
+                                                    dcc.Input(id="custom-chi2-max", type="number", value=25.0, min=0.1, step=1.0, style={"width": "65px", "fontSize": "11px", "padding": "2px 4px"}),
+                                                ],
+                                            ),
+                                        ],
+                                    ),
+
+                                    # Smart_SANS Bounded Exploration
+                                    dcc.Checklist(
+                                        id="smart-sans-check",
+                                        options=[{"label": " Smart_SANS Exploration (Find candidate minima)", "value": "smart_sans"}],
+                                        value=["smart_sans"],
+                                        labelStyle={"fontSize": "12px", "fontWeight": "600", "marginBottom": "6px", "color": "#1e3a8a", "display": "block"},
+                                    ),
+                                    html.Div(
+                                        id="candidates-slider-container",
+                                        style={"marginBottom": "8px"},
+                                        children=[
+                                            html.Div(
+                                                style={"display": "flex", "justifyContent": "space-between", "fontSize": "11px", "color": "#475569", "marginBottom": "2px"},
+                                                children=[
+                                                    html.Span("Candidate Local Minima:"),
+                                                    html.Span(id="candidates-slider-label", children="5"),
+                                                ],
+                                            ),
+                                            dcc.Slider(
+                                                id="candidates-slider",
+                                                min=1,
+                                                max=10,
+                                                step=1,
+                                                value=5,
+                                                marks={1: "1", 3: "3", 5: "5", 10: "10"},
+                                            ),
+                                        ],
+                                    ),
+
                                     html.Label("Manifold Target Acceptance Ceiling:", style={"fontSize": "12px", "color": "#475569", "display": "block", "marginBottom": "3px"}),
                                     dcc.Dropdown(
                                         id="target-chi2-dropdown",
@@ -475,6 +533,22 @@ def create_app() -> dash.Dash:
         # By default (and on select all or model change): all available 1D parameters are selected
         return options, candidates.copy()
 
+    @app.callback(
+        Output("custom-range-container", "style"),
+        Input("solution-display-choice", "value"),
+    )
+    def toggle_custom_range_visibility(choice):
+        if choice == "custom":
+            return {"display": "block", "backgroundColor": "#f8fafc", "padding": "8px 10px", "borderRadius": "6px", "border": "1px solid #e2e8f0", "marginBottom": "10px"}
+        return {"display": "none"}
+
+    @app.callback(
+        Output("candidates-slider-label", "children"),
+        Input("candidates-slider", "value"),
+    )
+    def update_candidates_slider_label(val):
+        return f"{val}"
+
     # Central Callback: Updates experiment when file loaded OR runs landscape fit
     @app.callback(
         [
@@ -500,6 +574,11 @@ def create_app() -> dash.Dash:
             State("target-chi2-dropdown", "value"),
             State("global-search-check", "value"),
             State("session-id", "data"),
+            State("solution-display-choice", "value"),
+            State("custom-chi2-min", "value"),
+            State("custom-chi2-max", "value"),
+            State("smart-sans-check", "value"),
+            State("candidates-slider", "value"),
         ],
         prevent_initial_call=False,
     )
@@ -516,6 +595,11 @@ def create_app() -> dash.Dash:
         target_chi2_mode,
         global_search_flags,
         session_id,
+        solution_display_choice="narrow",
+        custom_chi2_min=0.0,
+        custom_chi2_max=25.0,
+        smart_sans_flags=None,
+        n_candidates=5,
     ):
         try:
             triggered_prop = callback_context.triggered[0]["prop_id"] if callback_context.triggered else ""
@@ -588,20 +672,83 @@ def create_app() -> dash.Dash:
         is_deep_run = triggered_prop.startswith("btn-run-analysis") or (bool(n_clicks) and not triggered_prop.startswith("upload") and not triggered_prop.startswith("example") and not triggered_prop.startswith("data-source") and not triggered_prop.startswith("model"))
         sample_count = n_samples if is_deep_run else min(400, n_samples)
 
-        # Determine sampling target ceiling
-        target_ceiling = 12.0 if target_chi2_mode == "12" else (100.0 if target_chi2_mode == "100" else None)
-        max_ceiling = 100.0
+        # Determine sampling target ceiling based on display choice or dropdown
+        if solution_display_choice == "narrow":
+            target_ceiling = 12.0
+            max_ceiling = 100.0
+        elif solution_display_choice == "basin":
+            target_ceiling = 100.0
+            max_ceiling = 100.0
+        elif solution_display_choice == "custom":
+            target_ceiling = float(custom_chi2_max if custom_chi2_max is not None else 25.0)
+            max_ceiling = max(target_ceiling, 100.0)
+        else:
+            target_ceiling = 12.0 if target_chi2_mode == "12" else (100.0 if target_chi2_mode == "100" else None)
+            max_ceiling = 100.0
 
-        # Global basin search if requested on deep run to find correct range
+        # Smart_SANS bounded exploration or global search if requested
         initial_p = None
-        if is_deep_run and global_search_flags and "global" in global_search_flags:
-            _, _, global_best = sampler.global_basin_search(n_samples=min(1200, n_samples), target_chi2=100.0)
-            if global_best:
-                initial_p = global_best
+        candidate_minima_list = []
+        use_smart_sans = (smart_sans_flags and "smart_sans" in smart_sans_flags) or (global_search_flags and "global" in global_search_flags)
+
+        if is_deep_run and use_smart_sans:
+            try:
+                cands, _, _, smart_best = sampler.smart_bounded_exploration(
+                    n_samples=min(1500, n_samples),
+                    n_candidates=int(n_candidates if n_candidates is not None else 5),
+                    target_chi2=100.0,
+                )
+                candidate_minima_list = cands
+                if smart_best:
+                    initial_p = smart_best
+            except Exception:
+                _, _, global_best = sampler.global_basin_search(n_samples=min(1200, n_samples), target_chi2=100.0)
+                if global_best:
+                    initial_p = global_best
         elif cached and "fit_result" in cached and cached["fit_result"].model_name == model_name:
             initial_p = cached["fit_result"].params.copy()
 
-        fit_res = sampler.fit(initial_params=initial_p)
+        # Explore candidates in more depth with the existing framework
+        if is_deep_run and candidate_minima_list:
+            refined_minima = []
+            best_fit_res = None
+            best_chi2 = float("inf")
+            for c in candidate_minima_list:
+                try:
+                    c_fit = sampler.fit(initial_params=c["params"])
+                    is_dup = False
+                    for prev in refined_minima:
+                        dist_sq = sum(((c_fit.params[p] - prev["params"][p]) / max(sampler.bounds[p][1] - sampler.bounds[p][0], 1e-9))**2 for p in fit_params)
+                        if np.sqrt(dist_sq / max(len(fit_params), 1)) < 0.03:
+                            is_dup = True
+                            break
+                    refined_minima.append({
+                        "candidate_id": c["candidate_id"],
+                        "rank": c["rank"],
+                        "initial_chi2": float(c["chi2"]),
+                        "chi2_refined": float(c_fit.chi2_min),
+                        "params": c_fit.params,
+                        "std_errors": c_fit.std_errors,
+                        "is_duplicate": is_dup,
+                        "distance_to_best": float(c.get("distance_to_best", 0.0)),
+                    })
+                    if c_fit.chi2_min < best_chi2:
+                        best_chi2 = c_fit.chi2_min
+                        best_fit_res = c_fit
+                except Exception:
+                    continue
+            if best_fit_res is not None:
+                fit_res = best_fit_res
+                refined_minima.sort(key=lambda x: x.get("chi2_refined", 1e9))
+                for idx, c in enumerate(refined_minima):
+                    c["rank"] = idx + 1
+                    c["is_global"] = (idx == 0)
+                fit_res.candidate_minima = refined_minima
+            else:
+                fit_res = sampler.fit(initial_params=initial_p)
+        else:
+            fit_res = sampler.fit(initial_params=initial_p)
+
         samples, chi2s = sampler.sample_manifold(
             fit_res,
             target_chi2=target_ceiling,
@@ -617,6 +764,13 @@ def create_app() -> dash.Dash:
         # FFSAS Identifiability Metrics & UMAP Embeddings
         metric = LandscapeMetric(fit_res)
         embs = compute_manifold_embeddings(samples, method="UMAP")
+
+        fit_res.selected_display_mode = solution_display_choice or "narrow"
+        fit_res.selected_range = (
+            (0.0, 12.0) if fit_res.selected_display_mode == "narrow"
+            else ((0.0, 100.0) if fit_res.selected_display_mode == "basin"
+            else (float(custom_chi2_min or 0.0), float(custom_chi2_max or 25.0)))
+        )
 
         # Cache in memory
         SESSION_CACHE[session_id] = {
@@ -664,10 +818,21 @@ def create_app() -> dash.Dash:
             Input("main-tabs", "value"),
             Input("status-output", "children"),
             Input("selected-candidate-store", "data"),
+            Input("solution-display-choice", "value"),
+            Input("custom-chi2-min", "value"),
+            Input("custom-chi2-max", "value"),
         ],
         State("session-id", "data"),
     )
-    def render_tab_content(tab_name, status_str, selected_candidate, session_id):
+    def render_tab_content(
+        tab_name,
+        status_str,
+        selected_candidate,
+        solution_display_choice,
+        custom_chi2_min,
+        custom_chi2_max,
+        session_id,
+    ):
         if session_id not in SESSION_CACHE:
             return html.Div("Loading experiment and models...", style={"color": "#64748b", "padding": "20px"})
 
@@ -681,6 +846,37 @@ def create_app() -> dash.Dash:
         embs = data["embeddings"]
         delta_chi2 = data["delta_chi2"]
         ridge_info = data.get("ridge_info", {})
+
+        # Determine active display range
+        disp_choice = solution_display_choice or data.get("solution_display_choice", "narrow")
+        if disp_choice == "narrow":
+            min_c = 0.0
+            max_c = 12.0
+            range_label = "Narrow Solution (χ² < 12)"
+            color_badge = "#2563eb"
+        elif disp_choice == "basin":
+            min_c = 0.0
+            max_c = 100.0
+            range_label = "Large Basin (χ² < 100)"
+            color_badge = "#d97706"
+        elif disp_choice == "custom":
+            c_min = custom_chi2_min if custom_chi2_min is not None else data.get("custom_chi2_min", 0.0)
+            c_max = custom_chi2_max if custom_chi2_max is not None else data.get("custom_chi2_max", 25.0)
+            min_c = float(c_min if c_min is not None else 0.0)
+            max_c = float(c_max if c_max is not None else 25.0)
+            range_label = f"Freely Selectable Range (χ² ∈ [{min_c:.1f}, {max_c:.1f}])"
+            color_badge = "#7e22ce"
+        else:
+            min_c = 0.0
+            max_c = 12.0
+            range_label = "Narrow Solution (χ² < 12)"
+            color_badge = "#2563eb"
+
+        filter_mask = (chi2s >= min_c) & (chi2s <= max_c)
+        n_selected_pts = int(np.sum(filter_mask))
+        disp_samples = samples[filter_mask] if np.any(filter_mask) else samples
+        disp_chi2s = chi2s[filter_mask] if np.any(filter_mask) else chi2s
+        disp_embs = embs[filter_mask] if (embs is not None and np.any(filter_mask)) else embs
 
         # TAB 1: DATA & FIT
         if tab_name == "tab-data":
@@ -727,11 +923,12 @@ def create_app() -> dash.Dash:
                         ]
                     ),
                     html.Div(
-                        style={"display": "flex", "alignItems": "center", "gap": "10px"},
+                        style={"display": "flex", "alignItems": "center", "gap": "10px", "flexWrap": "wrap"},
                         children=[
                             html.Span(f"Reduced χ² = {fit_res.chi2_min:.4f}", style={"backgroundColor": "#dcfce7", "color": "#15803d", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "700"}),
                             html.Span(f"{fit_res.n_under_12} pts with χ² ≤ 12", style={"backgroundColor": "#eff6ff", "color": "#1d4ed8", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "600"}),
                             html.Span(f"{fit_res.n_under_100} pts with χ² ≤ 100", style={"backgroundColor": "#fefce8", "color": "#a16207", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "600"}),
+                            html.Span(f"Active Display: {range_label} ({n_selected_pts} pts)", style={"backgroundColor": "#f3e8ff", "color": color_badge, "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "700"}),
                         ],
                     ),
                 ],
@@ -741,6 +938,7 @@ def create_app() -> dash.Dash:
             best_fit_rows = []
             param_ranges = ridge_info.get("param_ranges", {})
             for p in fit_res.param_names:
+                idx = fit_res.param_names.index(p)
                 val = fit_res.params[p]
                 err = fit_res.std_errors.get(p, 0.0)
                 rng = param_ranges.get(p, {})
@@ -751,6 +949,13 @@ def create_app() -> dash.Dash:
                 sens = metric.sensitivity_scores.get(p, 0.0)
                 status_cls = metric.classifications.get(p, "Fitted")
 
+                if np.any(filter_mask):
+                    p_min_sel = float(np.min(disp_samples[:, idx]))
+                    p_max_sel = float(np.max(disp_samples[:, idx]))
+                    sel_span_str = f"[{p_min_sel:.4g} - {p_max_sel:.4g}]"
+                else:
+                    sel_span_str = f"[{val:.4g}]"
+
                 best_fit_rows.append(
                     html.Tr(
                         [
@@ -759,6 +964,7 @@ def create_app() -> dash.Dash:
                             html.Td(f"± {err:.3g}", style={"padding": "8px 12px", "color": "#64748b", "fontSize": "12px"}),
                             html.Td(f"[{p_min_12:.4g} - {p_max_12:.4g}]", style={"padding": "8px 12px", "color": "#2563eb", "fontWeight": "500", "fontSize": "12px"}),
                             html.Td(f"[{p_min_100:.4g} - {p_max_100:.4g}]", style={"padding": "8px 12px", "color": "#d97706", "fontSize": "12px"}),
+                            html.Td(sel_span_str, style={"padding": "8px 12px", "color": color_badge, "fontWeight": "600", "fontSize": "12px"}),
                             html.Td(f"{sens:.2f}", style={"padding": "8px 12px", "fontSize": "12px"}),
                             html.Td(
                                 html.Span(
@@ -788,6 +994,7 @@ def create_app() -> dash.Dash:
                             html.Td(p, style={"padding": "8px 12px", "fontWeight": "600", "fontSize": "13px", "color": "#475569"}),
                             html.Td(f"{val:.4g}", style={"padding": "8px 12px", "color": "#475569", "fontWeight": "600", "fontSize": "13px"}),
                             html.Td("Fixed", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px", "fontStyle": "italic"}),
+                            html.Td(f"Fixed at {val:.4g}", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
                             html.Td(f"Fixed at {val:.4g}", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
                             html.Td(f"Fixed at {val:.4g}", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
                             html.Td("—", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
@@ -842,8 +1049,9 @@ def create_app() -> dash.Dash:
                                         html.Th("Parameter", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Best Fit Value", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Error (1σ)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
-                                        html.Th("Near-Optimal Valley (χ² ≤ 12)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#2563eb", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Near-Optimal (χ² ≤ 12)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#2563eb", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Plausible Basin (χ² ≤ 100)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#d97706", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th(f"Active Choice: {range_label}", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": color_badge, "fontWeight": "700", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Sensitivity S(p)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Status", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
                                     ]
@@ -856,23 +1064,61 @@ def create_app() -> dash.Dash:
                 ],
             )
 
+            # Candidate Local Minima Inspection Card
+            candidate_card = None
+            if getattr(fit_res, "candidate_minima", None):
+                c_opts = [{"label": "None (Show Global Best Fit)", "value": "none"}]
+                for c in fit_res.candidate_minima:
+                    cid = c["candidate_id"]
+                    c_chi = c.get("chi2_refined", c.get("chi2", 0.0))
+                    is_g = c.get("is_global", False)
+                    p_brief = ", ".join([f"{k}={v:.3g}" for k, v in list(c["params"].items())[:3]])
+                    c_opts.append({
+                        "label": f"Candidate #{cid}: χ² = {c_chi:.3f} ({'Global Best' if is_g else 'Local Min'}) [{p_brief}]",
+                        "value": f"cand_{cid}",
+                    })
+                candidate_card = html.Div(
+                    style={
+                        "backgroundColor": "#f8fafc",
+                        "border": "1px solid #cbd5e1",
+                        "borderRadius": "8px",
+                        "padding": "12px 16px",
+                        "marginTop": "14px",
+                    },
+                    children=[
+                        html.Div(
+                            style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "6px"},
+                            children=[
+                                html.Span("🔍 Discovered Candidate Local Minima (Smart_SANS Bounded Exploration):", style={"fontWeight": "600", "fontSize": "13px", "color": "#1e293b"}),
+                                html.Span(f"{len(fit_res.candidate_minima)} Candidate(s) Found", style={"fontSize": "11px", "color": "#2563eb", "fontWeight": "600"}),
+                            ],
+                        ),
+                        dcc.Dropdown(
+                            id="candidate-minima-dropdown",
+                            options=c_opts,
+                            value="none",
+                            clearable=False,
+                            style={"fontSize": "12px"},
+                        ),
+                        html.Div(id="candidate-details-text", style={"fontSize": "11px", "color": "#475569", "marginTop": "4px"}),
+                    ],
+                )
+
             candidate_info = html.Div(
                 style={"marginTop": "14px", "padding": "12px", "backgroundColor": "#fffbeb", "border": "1px solid #fde68a", "borderRadius": "6px", "fontSize": "13px"},
                 children=[
                     html.B("Candidate from Manifold: "),
-                    html.Span(f"χ² = {selected_candidate['chi2']:.3f} | " if selected_candidate else "None selected. Click any point in the Solution Cloud tab to overlay here!"),
+                    html.Span(f"χ² = {selected_candidate['chi2']:.3f} | " if selected_candidate else "None selected. Click any point in the Solution Cloud tab or select a Candidate Minimum above to overlay here!"),
                     html.Span(", ".join([f"{k}={v:.3g}" for k, v in selected_candidate["params"].items()]) if selected_candidate else ""),
                 ],
             )
 
-            return html.Div(
-                children=[
-                    experiment_banner,
-                    dcc.Graph(figure=fig_data, config={"displayModeBar": True}),
-                    best_fit_card,
-                    candidate_info,
-                ]
-            )
+            tab1_elements = [experiment_banner, dcc.Graph(figure=fig_data, config={"displayModeBar": True})]
+            if candidate_card:
+                tab1_elements.append(candidate_card)
+            tab1_elements.extend([best_fit_card, candidate_info])
+
+            return html.Div(children=tab1_elements)
 
         # TAB 2: LANDSCAPE (2D CONTOURS)
         elif tab_name == "tab-landscape":
@@ -882,6 +1128,13 @@ def create_app() -> dash.Dash:
 
             return html.Div(
                 children=[
+                    html.Div(
+                        style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "12px"},
+                        children=[
+                            html.Span(f"Active Display: {range_label} ({n_selected_pts} Points in χ² range [{min_c:.1f}, {max_c:.1f}])", style={"fontWeight": "600", "fontSize": "13px", "color": color_badge}),
+                            html.Span(f"Model: {fit_res.model_name.upper()} | Best Fit χ² = {fit_res.chi2_min:.4f}", style={"fontSize": "12px", "color": "#64748b"}),
+                        ],
+                    ),
                     html.Div(
                         style={"display": "flex", "gap": "20px", "marginBottom": "14px"},
                         children=[
@@ -966,14 +1219,24 @@ def create_app() -> dash.Dash:
 
         # TAB 4: MANIFOLD / SOLUTION CLOUD
         elif tab_name == "tab-manifold":
-            fig_cloud = plot_solution_cloud(embs, chi2s, samples, fit_res.param_names, method="UMAP")
+            fig_cloud = plot_solution_cloud(
+                disp_embs,
+                disp_chi2s,
+                disp_samples,
+                fit_res.param_names,
+                method="UMAP",
+                display_title=f"Interactive Solution Cloud: {range_label} ({n_selected_pts} Points)",
+                candidate_minima=getattr(fit_res, "candidate_minima", None),
+            )
 
             return html.Div(
                 children=[
-                    html.P(
-                        "Interactive Solution Cloud: Each point represents an equivalent solution candidate within the best-fit manifold (χ² ≤ χ²_min + Δχ²). "
-                        "Click any point to inspect its exact parameters and overlay its model curve on the Data tab.",
-                        style={"fontSize": "13px", "color": "#475569", "marginBottom": "12px"},
+                    html.Div(
+                        style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "10px"},
+                        children=[
+                            html.Span(f"Displaying {n_selected_pts} / {len(samples)} solutions matching {range_label}", style={"fontWeight": "600", "fontSize": "13px", "color": color_badge}),
+                            html.Span("Click any point to inspect exact parameters and overlay its model curve on the Data tab", style={"fontSize": "12px", "color": "#64748b"}),
+                        ],
                     ),
                     dcc.Graph(id="solution-cloud-graph", figure=fig_cloud, config={"displayModeBar": True}),
                     html.Div(id="cloud-click-details", style={"marginTop": "14px"}),
@@ -983,10 +1246,23 @@ def create_app() -> dash.Dash:
     # Callback for 2D contour slice and ridge tracker
     @app.callback(
         [Output("contour-graph", "figure"), Output("ridge-graph", "figure")],
-        [Input("landscape-param-x", "value"), Input("landscape-param-y", "value")],
+        [
+            Input("landscape-param-x", "value"),
+            Input("landscape-param-y", "value"),
+            Input("solution-display-choice", "value"),
+            Input("custom-chi2-min", "value"),
+            Input("custom-chi2-max", "value"),
+        ],
         State("session-id", "data"),
     )
-    def update_landscape_graphs(param_x, param_y, session_id):
+    def update_landscape_graphs(
+        param_x,
+        param_y,
+        solution_display_choice,
+        custom_chi2_min,
+        custom_chi2_max,
+        session_id,
+    ):
         if session_id not in SESSION_CACHE or not param_x or not param_y:
             return go.Figure(), go.Figure()
 
@@ -1006,11 +1282,71 @@ def create_app() -> dash.Dash:
         x_range = (max(best_x - span_x, 1e-4), best_x + span_x)
         y_range = (max(best_y - span_y, 1e-4), best_y + span_y)
 
+        # Filter points by active display choice
+        choice = solution_display_choice or data.get("solution_display_choice", "narrow")
+        if choice == "narrow":
+            min_c, max_c = 0.0, 12.0
+            range_label = "Narrow Solution (χ² < 12)"
+        elif choice == "basin":
+            min_c, max_c = 0.0, 100.0
+            range_label = "Large Basin (χ² < 100)"
+        elif choice == "custom":
+            c_min = custom_chi2_min if custom_chi2_min is not None else data.get("custom_chi2_min", 0.0)
+            c_max = custom_chi2_max if custom_chi2_max is not None else data.get("custom_chi2_max", 25.0)
+            min_c = float(c_min if c_min is not None else 0.0)
+            max_c = float(c_max if c_max is not None else 25.0)
+            range_label = f"Custom Range (χ² ∈ [{min_c:.1f}, {max_c:.1f}])"
+        else:
+            min_c, max_c = 0.0, 12.0
+            range_label = "Narrow Solution (χ² < 12)"
+
+        mask = (chi2s >= min_c) & (chi2s <= max_c)
+        r_samples = samples[mask] if np.any(mask) else samples
+        r_chi2s = chi2s[mask] if np.any(mask) else chi2s
+
         xx, yy, zz = sampler.sample_grid_2d(param_x, param_y, x_range, y_range, grid_res=35)
         fig_contour = plot_chi2_contour(xx, yy, zz, param_x, param_y, best_x, best_y, fit_res.chi2_min, delta_chi2=delta_chi2)
-        fig_ridge = plot_ridge_valley(samples, fit_res.param_names, param_x, param_y, fit_res.params, chi2s, delta_chi2=delta_chi2)
+        fig_ridge = plot_ridge_valley(
+            r_samples,
+            fit_res.param_names,
+            param_x,
+            param_y,
+            fit_res.params,
+            r_chi2s,
+            delta_chi2=delta_chi2,
+            candidate_minima=getattr(fit_res, "candidate_minima", None),
+            display_title=f"Manifold Tracker: {param_x} vs {param_y} ({range_label})",
+        )
 
         return fig_contour, fig_ridge
+
+    # Callback for candidate local minima selection dropdown
+    @app.callback(
+        [Output("selected-candidate-store", "data", allow_duplicate=True), Output("candidate-details-text", "children")],
+        Input("candidate-minima-dropdown", "value"),
+        State("session-id", "data"),
+        prevent_initial_call=True,
+    )
+    def on_candidate_minima_selected(cand_val, session_id):
+        if not cand_val or cand_val == "none" or session_id not in SESSION_CACHE:
+            return None, ""
+        data = SESSION_CACHE[session_id]
+        fit_res = data.get("fit_result")
+        if not fit_res or not getattr(fit_res, "candidate_minima", None):
+            return None, ""
+        for c in fit_res.candidate_minima:
+            if f"cand_{c['candidate_id']}" == cand_val:
+                p_text = " | ".join([f"{k} = {v:.4g}" for k, v in list(c["params"].items())[:4]])
+                chi2_val = float(c.get("chi2_refined", c.get("chi2", 0.0)))
+                return (
+                    {
+                        "index": c["candidate_id"],
+                        "chi2": chi2_val,
+                        "params": c["params"],
+                    },
+                    f"Selected Candidate #{c['candidate_id']} (χ² = {chi2_val:.3f}): {p_text}",
+                )
+        return None, ""
 
     # Callback for clicking points in the Solution Cloud
     @app.callback(

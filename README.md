@@ -99,6 +99,16 @@ C:\SAS_Landscape_Explorer\
   - Scientific questions & answers summary
   - Embedded high-resolution figures (1D fit, correlation matrix, eigenvalues, and solution cloud)
 
+### 6. Smart_SANS Bounded Exploration & Display Choices (`sle.core.smart_sans`)
+- **Separable Nonlinear Least Squares (SNLS) & BVLS:** Decomposes models into linear (scale, background) and nonlinear parameters. Linear parameters are solved instantaneously to their exact mathematical optimum for every candidate configuration.
+- **Local Minima Discovery:** Evaluates bounded parameter space to discover multiple candidate local minima, which are then explored in depth with local refinement, Hessian analysis, and eigenmodes.
+- **User Display Choices:**
+  - **Narrow Solution ($\chi^2 < 12$):** Near-optimal equivalent solution valley.
+  - **Large Basin ($\chi^2 < 100$):** Broad basin of attraction and parameter tolerance.
+  - **Freely Selectable Range:** Custom $[\chi^2_{\min}, \chi^2_{\max}]$ interval with interactive controls.
+- **Candidate Minima Inspector:** Interactive dropdown to overlay and compare alternative local minima directly on 1D scattering curves and residuals.
+- **Detailed User Guide:** See [SMART_SANS_EXPLORATION_GUIDE.md](SMART_SANS_EXPLORATION_GUIDE.md).
+
 ---
 
 ## 🚀 Installation & Setup

@@ -44,6 +44,41 @@ class FitResult:
     basin_threshold: float = 100.0
     all_param_names: List[str] = field(default_factory=list)
     fixed_params: Dict[str, float] = field(default_factory=dict)
+    candidate_minima: List[Dict[str, Any]] = field(default_factory=list)
+    selected_display_mode: str = "narrow"
+    selected_range: Tuple[float, float] = (0.0, 12.0)
+
+    def get_solutions_in_range(
+        self,
+        min_chi2: float = 0.0,
+        max_chi2: float = 12.0,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Filter manifold samples within [min_chi2, max_chi2]."""
+        if self.manifold_samples is None or len(self.manifold_samples) == 0:
+            return np.empty((0, len(self.param_names))), np.empty((0,))
+        mask = (self.manifold_chi2 >= min_chi2) & (self.manifold_chi2 <= max_chi2)
+        if not np.any(mask):
+            return np.empty((0, len(self.param_names))), np.empty((0,))
+        return self.manifold_samples[mask], self.manifold_chi2[mask]
+
+    def get_param_ranges_for_range(
+        self,
+        min_chi2: float = 0.0,
+        max_chi2: float = 12.0,
+    ) -> Dict[str, Dict[str, float]]:
+        """Calculate min, max, best for each parameter within [min_chi2, max_chi2]."""
+        samples, _ = self.get_solutions_in_range(min_chi2, max_chi2)
+        ranges = {}
+        for i, name in enumerate(self.param_names):
+            p_best = self.params.get(name, 0.0)
+            if len(samples) > 0:
+                p_min = float(np.min(samples[:, i]))
+                p_max = float(np.max(samples[:, i]))
+            else:
+                p_min = p_best
+                p_max = p_best
+            ranges[name] = {"best": p_best, "min": p_min, "max": p_max}
+        return ranges
 
 
 class LandscapeSampler:
@@ -295,6 +330,177 @@ class LandscapeSampler:
                 def_val = abs(self.evaluator.default_params.get(p, 1.0))
                 ranges[p] = (max(def_val * 0.1, 1e-4), def_val * 10.0)
         return ranges
+
+    def smart_bounded_exploration(
+        self,
+        n_samples: int = 1500,
+        n_candidates: int = 5,
+        min_separation: float = 0.12,
+        target_chi2: float = 100.0,
+        random_seed: int = 42,
+        library: Optional[Any] = None,
+    ) -> Tuple[List[Dict[str, Any]], np.ndarray, np.ndarray, Optional[Dict[str, float]]]:
+        """
+        Explore the landscape over a bounded range of parameters using Smart_SANS_parameters
+        (Separable Nonlinear Least Squares + BVLS) to find candidates for local minima.
+
+        For each candidate configuration of nonlinear parameters, linear parameters
+        (scale, background) are solved in closed-form/BVLS to their exact optimal values.
+        Identifies well-separated candidate local minima across the bounded parameter landscape.
+
+        Returns:
+            candidate_minima: List of candidate local minima dictionaries
+            accepted_samples: Parameter configurations with chi2 <= target_chi2 (or best)
+            accepted_chi2: Chi2 values for accepted configurations
+            best_params: Parameter dictionary for the top candidate
+        """
+        from .smart_sans import explore_bounded_landscape
+
+        all_1d = self.evaluator.get_fitable_1d_parameters()
+        fixed = {k: float(self.evaluator.default_params[k]) for k in all_1d if k not in self.fit_params}
+
+        # Determine exploration bounds: data-informed ranges merged with parameter bounds
+        p_ranges = self.get_data_informed_ranges()
+        explore_bounds = {k: v for k, v in p_ranges.items()}
+        if self.bounds:
+            for k, (b_low, b_high) in self.bounds.items():
+                if k in explore_bounds:
+                    explore_bounds[k] = (max(explore_bounds[k][0], b_low), min(explore_bounds[k][1], b_high))
+                else:
+                    explore_bounds[k] = (b_low, b_high)
+
+        candidates, all_samples_raw, all_chi2, meta = explore_bounded_landscape(
+            kernel=self.evaluator.model,
+            q=self.evaluator.data.x,
+            intensity=self.evaluator.data.y,
+            uncertainty=self.evaluator.data.dy,
+            bounds=explore_bounds,
+            fixed_params=fixed,
+            default_params=self.evaluator.default_params,
+            n_samples=n_samples,
+            top_k_candidates=n_candidates,
+            min_separation_ratio=min_separation,
+            random_seed=random_seed,
+            library=library,
+        )
+
+        # Map all_samples to self.fit_params columns
+        meta_names = meta.get("param_names", [])
+        if len(all_samples_raw) > 0 and len(meta_names) > 0:
+            samples_projected = np.empty((len(all_samples_raw), len(self.fit_params)), dtype=np.float64)
+            for j, p in enumerate(self.fit_params):
+                if p in meta_names:
+                    idx = meta_names.index(p)
+                    samples_projected[:, j] = all_samples_raw[:, idx]
+                else:
+                    samples_projected[:, j] = self.evaluator.default_params.get(p, 0.0)
+        else:
+            samples_projected = np.empty((0, len(self.fit_params)), dtype=np.float64)
+
+        best_p = candidates[0]["params"].copy() if candidates else None
+
+        # Filter points by target_chi2
+        mask = np.isfinite(all_chi2) & (all_chi2 <= target_chi2)
+        if not np.any(mask) and len(all_chi2) > 0:
+            top_idx = np.argsort(all_chi2)[: min(100, len(all_chi2))]
+            mask = np.zeros(len(all_chi2), dtype=bool)
+            mask[top_idx] = True
+
+        return candidates, samples_projected[mask], all_chi2[mask], best_p
+
+    def explore_and_fit(
+        self,
+        n_samples: int = 1500,
+        n_candidates: int = 5,
+        min_separation: float = 0.12,
+        target_chi2: float = 100.0,
+        delta_chi2: float = 1.0,
+        n_manifold_samples: int = 2500,
+        random_seed: int = 42,
+        library: Optional[Any] = None,
+    ) -> FitResult:
+        """
+        Full two-stage workflow:
+        1. Explore the landscape over a bounded range with Smart_SANS_parameters to find candidates
+           for local minima.
+        2. Explore candidates in more depth with the existing framework (local least-squares refinement,
+           Hessian, eigendecomposition, stiff/sloppy classification, manifold sampling, and ridge tracking).
+        """
+        # Stage 1: Smart SANS bounded exploration
+        candidates, _, _, best_initial_p = self.smart_bounded_exploration(
+            n_samples=n_samples,
+            n_candidates=n_candidates,
+            min_separation=min_separation,
+            target_chi2=target_chi2,
+            random_seed=random_seed,
+            library=library,
+        )
+
+        # Stage 2: Explore candidates in more depth
+        refined_minima = []
+        best_fit_res = None
+        best_chi2 = float("inf")
+
+        for cand in candidates:
+            cand_p = cand["params"]
+            try:
+                cand_fit = self.fit(initial_params=cand_p)
+                # Check for convergence to an existing basin
+                is_duplicate = False
+                for prev in refined_minima:
+                    dist_sq = 0.0
+                    for p in self.fit_params:
+                        low, high = self.bounds[p]
+                        span = max(high - low, 1e-9)
+                        d = (cand_fit.params[p] - prev["params"][p]) / span
+                        dist_sq += d * d
+                    norm_dist = np.sqrt(dist_sq / max(len(self.fit_params), 1))
+                    if norm_dist < 0.03:
+                        is_duplicate = True
+                        prev["basin_count"] = prev.get("basin_count", 1) + 1
+                        break
+
+                cand_record = {
+                    "candidate_id": cand["candidate_id"],
+                    "rank": cand["rank"],
+                    "initial_chi2": float(cand["chi2"]),
+                    "chi2_refined": float(cand_fit.chi2_min),
+                    "params": cand_fit.params,
+                    "std_errors": cand_fit.std_errors,
+                    "is_duplicate": is_duplicate,
+                    "distance_to_best": float(cand.get("distance_to_best", 0.0)),
+                }
+                refined_minima.append(cand_record)
+
+                if cand_fit.chi2_min < best_chi2:
+                    best_chi2 = cand_fit.chi2_min
+                    best_fit_res = cand_fit
+            except Exception:
+                continue
+
+        if best_fit_res is None:
+            best_fit_res = self.fit(initial_params=best_initial_p)
+
+        # Mark global minimum and rank refined candidates
+        refined_minima.sort(key=lambda c: c.get("chi2_refined", 1e9))
+        for idx, c in enumerate(refined_minima):
+            c["rank"] = idx + 1
+            c["is_global"] = (idx == 0)
+
+        best_fit_res.candidate_minima = refined_minima
+
+        # Manifold sampling around the discovered global minimum and candidate basins
+        self.sample_manifold(
+            best_fit_res,
+            target_chi2=12.0,
+            max_chi2=100.0,
+            delta_chi2=delta_chi2,
+            n_samples=n_manifold_samples,
+            random_seed=random_seed,
+        )
+        self.trace_ridge_valley(best_fit_res, delta_chi2=delta_chi2)
+
+        return best_fit_res
 
     def global_basin_search(
         self,

@@ -324,6 +324,8 @@ def plot_ridge_valley(
     best_params: Dict[str, float],
     chi2_vals: np.ndarray,
     delta_chi2: float = 1.0,
+    candidate_minima: Optional[List[Dict[str, Any]]] = None,
+    display_title: Optional[str] = None,
 ) -> go.Figure:
     """
     Ridge/Valley Tracker: Maps points belonging to the best-fit manifold χ² < χ²_min + Δχ².
@@ -354,6 +356,30 @@ def plot_ridge_valley(
         )
     )
 
+    # Highlight candidate local minima if available
+    if candidate_minima:
+        cand_x, cand_y, cand_text = [], [], []
+        for c in candidate_minima:
+            c_params = c.get("params", {})
+            if not c.get("is_global", False) and param_x in c_params and param_y in c_params:
+                cand_x.append(c_params[param_x])
+                cand_y.append(c_params[param_y])
+                c_chi2 = c.get("chi2_refined", c.get("chi2", 0.0))
+                cand_text.append(f"Cand #{c.get('candidate_id', '?')} (χ²={c_chi2:.2f})")
+        if cand_x:
+            fig.add_trace(
+                go.Scatter(
+                    x=cand_x,
+                    y=cand_y,
+                    mode="markers+text",
+                    marker=dict(symbol="diamond", size=13, color="#f59e0b", line=dict(color="#b45309", width=1.5)),
+                    text=cand_text,
+                    textposition="bottom center",
+                    name="Candidate Local Minima",
+                    hovertemplate=f"{param_x}: %{{x:.3f}}<br>{param_y}: %{{y:.3f}}<br>%{{text}}<extra></extra>",
+                )
+            )
+
     # Highlight best fit
     fig.add_trace(
         go.Scatter(
@@ -367,8 +393,9 @@ def plot_ridge_valley(
         )
     )
 
+    plot_title = display_title or f"Best-Fit Manifold / Valley: {param_x} vs {param_y} (Δχ² ≤ {delta_chi2})"
     fig.update_layout(
-        title=f"Best-Fit Manifold / Valley: {param_x} vs {param_y} (Δχ² ≤ {delta_chi2})",
+        title=plot_title,
         xaxis_title=param_x,
         yaxis_title=param_y,
         template="plotly_white",
@@ -424,6 +451,8 @@ def plot_solution_cloud(
     samples: np.ndarray,
     param_names: List[str],
     method: str = "UMAP",
+    display_title: Optional[str] = None,
+    candidate_minima: Optional[List[Dict[str, Any]]] = None,
 ) -> go.Figure:
     """
     Interactive Solution Cloud:
@@ -464,8 +493,9 @@ def plot_solution_cloud(
         )
     )
 
+    plot_title = display_title or f"Interactive Solution Cloud ({axis_name} Projection of Parameter Manifold)"
     fig.update_layout(
-        title=f"Interactive Solution Cloud ({axis_name} Projection of Parameter Manifold)",
+        title=plot_title,
         xaxis_title=f"{axis_name} Dimension 1",
         yaxis_title=f"{axis_name} Dimension 2",
         template="plotly_white",

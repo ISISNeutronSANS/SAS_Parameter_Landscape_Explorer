@@ -34,4 +34,4 @@ sle = "sle.interface.app:run_app"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["sle*"]
+include = ["sle*", "Smart_SANS_parameter*"]
