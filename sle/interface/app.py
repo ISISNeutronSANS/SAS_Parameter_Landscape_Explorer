@@ -77,6 +77,28 @@ def parse_uploaded_data(contents: str, filename: str):
     return data_obj
 
 
+def resolve_display_range(
+    choice: Optional[str],
+    custom_min: Optional[float] = None,
+    custom_max: Optional[float] = None,
+    default_choice: str = "narrow",
+) -> Tuple[float, float, str, str]:
+    """
+    Resolve (min_chi2, max_chi2, range_label, color_badge) for the selected display choice.
+    Consolidates display range filtering across all callbacks.
+    """
+    mode = choice or default_choice
+    if mode == "narrow":
+        return 0.0, 12.0, "Narrow Solution (χ² < 12)", "#2563eb"
+    elif mode == "basin":
+        return 0.0, 100.0, "Large Basin (χ² < 100)", "#d97706"
+    elif mode == "custom":
+        c_min = float(custom_min if custom_min is not None else 0.0)
+        c_max = float(custom_max if custom_max is not None else 25.0)
+        return c_min, c_max, f"Freely Selectable Range (χ² ∈ [{c_min:.1f}, {c_max:.1f}])", "#7e22ce"
+    return 0.0, 12.0, "Narrow Solution (χ² < 12)", "#2563eb"
+
+
 def create_app() -> dash.Dash:
     """Build and return configured Dash application."""
     app = dash.Dash(
@@ -849,28 +871,9 @@ def create_app() -> dash.Dash:
 
         # Determine active display range
         disp_choice = solution_display_choice or data.get("solution_display_choice", "narrow")
-        if disp_choice == "narrow":
-            min_c = 0.0
-            max_c = 12.0
-            range_label = "Narrow Solution (χ² < 12)"
-            color_badge = "#2563eb"
-        elif disp_choice == "basin":
-            min_c = 0.0
-            max_c = 100.0
-            range_label = "Large Basin (χ² < 100)"
-            color_badge = "#d97706"
-        elif disp_choice == "custom":
-            c_min = custom_chi2_min if custom_chi2_min is not None else data.get("custom_chi2_min", 0.0)
-            c_max = custom_chi2_max if custom_chi2_max is not None else data.get("custom_chi2_max", 25.0)
-            min_c = float(c_min if c_min is not None else 0.0)
-            max_c = float(c_max if c_max is not None else 25.0)
-            range_label = f"Freely Selectable Range (χ² ∈ [{min_c:.1f}, {max_c:.1f}])"
-            color_badge = "#7e22ce"
-        else:
-            min_c = 0.0
-            max_c = 12.0
-            range_label = "Narrow Solution (χ² < 12)"
-            color_badge = "#2563eb"
+        c_min = custom_chi2_min if custom_chi2_min is not None else data.get("custom_chi2_min", 0.0)
+        c_max = custom_chi2_max if custom_chi2_max is not None else data.get("custom_chi2_max", 25.0)
+        min_c, max_c, range_label, color_badge = resolve_display_range(disp_choice, c_min, c_max)
 
         filter_mask = (chi2s >= min_c) & (chi2s <= max_c)
         n_selected_pts = int(np.sum(filter_mask))
@@ -1284,21 +1287,9 @@ def create_app() -> dash.Dash:
 
         # Filter points by active display choice
         choice = solution_display_choice or data.get("solution_display_choice", "narrow")
-        if choice == "narrow":
-            min_c, max_c = 0.0, 12.0
-            range_label = "Narrow Solution (χ² < 12)"
-        elif choice == "basin":
-            min_c, max_c = 0.0, 100.0
-            range_label = "Large Basin (χ² < 100)"
-        elif choice == "custom":
-            c_min = custom_chi2_min if custom_chi2_min is not None else data.get("custom_chi2_min", 0.0)
-            c_max = custom_chi2_max if custom_chi2_max is not None else data.get("custom_chi2_max", 25.0)
-            min_c = float(c_min if c_min is not None else 0.0)
-            max_c = float(c_max if c_max is not None else 25.0)
-            range_label = f"Custom Range (χ² ∈ [{min_c:.1f}, {max_c:.1f}])"
-        else:
-            min_c, max_c = 0.0, 12.0
-            range_label = "Narrow Solution (χ² < 12)"
+        c_min = custom_chi2_min if custom_chi2_min is not None else data.get("custom_chi2_min", 0.0)
+        c_max = custom_chi2_max if custom_chi2_max is not None else data.get("custom_chi2_max", 25.0)
+        min_c, max_c, range_label, _ = resolve_display_range(choice, c_min, c_max)
 
         mask = (chi2s >= min_c) & (chi2s <= max_c)
         r_samples = samples[mask] if np.any(mask) else samples

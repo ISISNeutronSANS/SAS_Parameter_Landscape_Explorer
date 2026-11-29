@@ -512,82 +512,27 @@ class LandscapeSampler:
         Explore wide parameter space using analytical dimension scanning and quasi-random
         log-uniform sampling to discover basins where reduced χ² < 100 and ideally < 12.
         Refines with local least-squares from the best candidate to lock onto the correct parameter range.
+        Delegates to smart_bounded_exploration (SNLS + BVLS) for optimal performance and consistency.
         """
-        rng = np.random.default_rng(random_seed)
-        p_ranges = self.get_data_informed_ranges()
-        n_pars = len(self.fit_params)
-
-        all_candidates_list = []
-
-        # 1. Analytical scale & geometric dimension multi-grid scan
-        q = self.evaluator.data.x
-        y = self.evaluator.data.y
-        w = self.evaluator._inv_dy_sq
-        geom_params = [p for p in self.fit_params if "radius" in p or "length" in p or "thickness" in p]
-
-        if geom_params:
-            primary_p = geom_params[0]
-            low_r, high_r = p_ranges.get(primary_p, (5.0, 300.0))
-            for r_val in np.linspace(low_r, high_r, 60):
-                p_cand = self.evaluator.default_params.copy()
-                p_cand[primary_p] = float(r_val)
-                p_cand["scale"] = 1.0
-                p_cand["background"] = 0.0
-                try:
-                    f0 = self.evaluator.evaluate(p_cand)
-                    denom = np.dot(f0 * f0, w)
-                    if denom > 0:
-                        s_opt = max(float(np.dot(y * f0, w) / denom), 1e-6)
-                        row = [s_opt if k == "scale" else (r_val if k == primary_p else float(p_cand[k])) for k in self.fit_params]
-                        all_candidates_list.append(row)
-                except Exception:
-                    pass
-
-        # 2. Quasi-random log-uniform sampling across wide bounds
-        n_rand = max(n_samples - len(all_candidates_list), 200)
-        rand_cands = np.empty((n_rand, n_pars), dtype=np.float64)
-        for j, k in enumerate(self.fit_params):
-            low, high = p_ranges.get(k, self.bounds[k])
-            if "scale" in k:
-                log_low, log_high = np.log10(max(low, 1e-5)), np.log10(max(high, 1e-4))
-                rand_cands[:, j] = 10 ** rng.uniform(log_low, log_high, n_rand)
-            elif "radius" in k or "length" in k or "thickness" in k:
-                log_low, log_high = np.log10(max(low, 1.0)), np.log10(max(high, 10.0))
-                rand_cands[:, j] = 10 ** rng.uniform(log_low, log_high, n_rand)
-            else:
-                rand_cands[:, j] = rng.uniform(low, high, n_rand)
-
-        if all_candidates_list:
-            scan_arr = np.array(all_candidates_list, dtype=np.float64)
-            candidates = np.vstack([scan_arr, rand_cands])
-        else:
-            candidates = rand_cands
-
-        # Clip inside parameter bounds
-        for j, k in enumerate(self.fit_params):
-            low, high = self.bounds[k]
-            candidates[:, j] = np.clip(candidates[:, j], low, high)
-
-        chi2_vals = self.evaluator.evaluate_batch(candidates, param_names=self.fit_params)
-
-        valid_mask = np.isfinite(chi2_vals)
-        candidates = candidates[valid_mask]
-        chi2_vals = chi2_vals[valid_mask]
+        candidates, accepted_samples, accepted_chi2, best_initial = self.smart_bounded_exploration(
+            n_samples=n_samples,
+            n_candidates=5,
+            target_chi2=target_chi2,
+            random_seed=random_seed,
+        )
 
         best_p_dict = None
-        if len(chi2_vals) > 0:
-            sort_idx = np.argsort(chi2_vals)
-            best_cand = candidates[sort_idx[0]]
-            cand_dict = {name: float(best_cand[j]) for j, name in enumerate(self.fit_params)}
-
+        if best_initial is not None:
             try:
-                opt = self.fit(initial_params=cand_dict)
+                opt = self.fit(initial_params=best_initial)
                 best_p_dict = opt.params
             except Exception:
-                best_p_dict = cand_dict
+                best_p_dict = best_initial
 
-        low_mask = chi2_vals <= target_chi2
-        return candidates[low_mask], chi2_vals[low_mask], best_p_dict
+        low_mask = accepted_chi2 <= target_chi2
+        if np.any(low_mask):
+            return accepted_samples[low_mask], accepted_chi2[low_mask], best_p_dict
+        return accepted_samples, accepted_chi2, best_p_dict
 
     def sample_manifold(
         self,
