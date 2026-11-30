@@ -459,16 +459,11 @@ def test_interface_layout_contains_all_components():
         "model-dropdown",
         "data-source-radio",
         "upload-data",
-        "example-data-dropdown",
+        "upload-container",
+        "params-container",
         "params-checklist",
         "solution-display-choice",
-        "custom-range-container",
-        "custom-chi2-min",
-        "custom-chi2-max",
-        "smart-sans-check",
         "candidates-slider",
-        "target-chi2-dropdown",
-        "delta-chi2-slider",
         "samples-slider",
         "btn-run-analysis",
         "verdict-banner",
@@ -485,19 +480,33 @@ def test_interface_layout_contains_all_components():
         assert comp_id in collected_ids, f"Missing component ID: {comp_id}"
 
 
-def test_interface_toggle_custom_range_callback():
-    """Verify custom range inputs toggle visibility when 'custom' choice selected."""
+def test_interface_param_bounds_toggle_callback():
+    """Verify toggling a parameter checkbox enables/disables its bounds inputs."""
     app = create_app()
-    cb = app.callback_map["custom-range-container.style"]["callback"].__wrapped__
+    cb_key = [k for k in app.callback_map.keys() if "param-min" in k and "disabled" in k][0]
+    cb = app.callback_map[cb_key]["callback"].__wrapped__
 
-    style_custom = cb("custom")
-    assert style_custom["display"] == "block"
+    # When checked (val has item)
+    dis_min, style_min, dis_max, style_max = cb(["radius"])
+    assert dis_min is False
+    assert dis_max is False
+    assert style_min["backgroundColor"] == "#ffffff"
 
-    style_narrow = cb("narrow")
-    assert style_narrow["display"] == "none"
+    # When unchecked (val is empty)
+    dis_min_u, style_min_u, dis_max_u, style_max_u = cb([])
+    assert dis_min_u is True
+    assert dis_max_u is True
+    assert style_min_u["backgroundColor"] == "#f1f5f9"
 
-    style_basin = cb("basin")
-    assert style_basin["display"] == "none"
+
+def test_interface_toggle_upload_visibility():
+    """Verify upload container toggles visibility when upload data source selected."""
+    app = create_app()
+    cb = app.callback_map["upload-container.style"]["callback"].__wrapped__
+    style_up = cb("upload")
+    assert style_up["display"] == "block"
+    style_syn = cb("synthetic")
+    assert style_syn["display"] == "none"
 
 
 def test_interface_candidate_selection_callback():
@@ -552,23 +561,23 @@ def test_interface_render_all_tabs():
         "embeddings": embs,
         "samples": samples,
         "chi2s": chi2s,
-        "delta_chi2": 1.0,
+        "delta_chi2": 10.0,
         "ridge_info": ridge_info,
         "solution_display_choice": "narrow",
     }
 
     # Tab 1: Data & Fit
-    tab1 = cb("tab-data", "", None, "narrow", 0.0, 12.0, "test_tabs_sess")
+    tab1 = cb("tab-data", "", None, "narrow", None, None, "test_tabs_sess")
     assert tab1 is not None
 
     # Tab 2: Landscape
-    tab2 = cb("tab-landscape", "", None, "basin", 0.0, 100.0, "test_tabs_sess")
+    tab2 = cb("tab-landscape", "", None, "basin", None, None, "test_tabs_sess")
     assert tab2 is not None
 
     # Tab 3: Correlations
-    tab3 = cb("tab-correlations", "", None, "narrow", 0.0, 12.0, "test_tabs_sess")
+    tab3 = cb("tab-correlations", "", None, "narrow", None, None, "test_tabs_sess")
     assert tab3 is not None
 
     # Tab 4: Manifold
-    tab4 = cb("tab-manifold", "", None, "custom", 1.0, 20.0, "test_tabs_sess")
+    tab4 = cb("tab-manifold", "", None, "narrow", None, None, "test_tabs_sess")
     assert tab4 is not None

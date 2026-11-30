@@ -12,14 +12,14 @@ In small-angle scattering (SANS/SAXS), the measured intensity $I(q)$ as a functi
 $$I(q) = (\Delta\rho)^2 V^2 P(q) S(q) + B_{\text{bkg}}$$
 
 Because 3D spatial structures are projected into a 1D scattering curve over a finite $q$-range $[q_{\min}, q_{\max}]$, SAS inverse problems are fundamentally **ill-posed**:
-- **Compensatory Parameter Degeneracy**: Changes in one parameter (e.g., radius $R$) can be nearly perfectly compensated by changes in another parameter (e.g., volume fraction or scale $c$).
+- **Compensatory Parameter Degeneracy**: Changes in one parameter (e.g., radius $R$, or scattering length density $SLD$) can be nearly perfectly compensated by changes in another parameter (e.g., volume fraction or scale $c$).
 - **Sloppy Parameter Dimensions**: Many parameter combinations have almost zero impact on the scattering curve (Brown-Sethna "sloppiness" phenomena in physics models).
 - **Multimodal Topologies**: Scattering curves often possess multiple distinct basins of attraction (e.g., core-shell vs. cylinder models, or harmonic oscillatory local minima).
 
 ### 1.2 Moving Beyond Single Point Estimates
 Traditional SAS software reports only a single "best-fit" point:
 $$\theta^* = \arg\min_\theta \chi^2(\theta)$$
-This gives the user false confidence in parameter certainty. In reality, experimental noise defines an **extended hypersurface manifold** of physically equivalent solutions:
+This gives the user false confidence in parameter certainty as the result may highly depend on the choosen starting parameter. In reality, experimental noise defines an **extended hypersurface manifold** of physically equivalent solutions:
 $$\mathcal{M}_\Delta = \left\{ \theta \in \mathbb{R}^D \;\middle|\; \chi^2(\theta) \le \chi^2_{\min} + \Delta\chi^2 \right\}$$
 
 SLE is designed to systematically explore, map, classify, and visualize this entire manifold $\mathcal{M}_\Delta$.
@@ -62,10 +62,9 @@ SLE is designed to systematically explore, map, classify, and visualize this ent
 
 ### 2.1 Evaluation Engine (`sle.core.evaluator`)
 
-The `ModelEvaluator` class encapsulates scattering simulation and $\chi^2$ loss calculation:
+The `ModelEvaluator` class encapsulates scattering simulation and $\chi_red^2$ loss calculation:
 - **Kernel Integration**: Dynamically loads any model from `sasmodels` (e.g. `sphere`, `cylinder`, `ellipsoid`, `core_shell_sphere`, or composite mixtures like `ellipsoid+raspberry+power_law`).
 - **Data Ingestion (`prepare_sas_data`, `parse_uploaded_data`)**:
-  - Automatically parses `.dat`, `.csv`, `.txt`, and `.pdh` files with whitespace/comma delimiters.
   - Cleans non-positive $q$, non-finite intensities, and assigns realistic Poisson/Gaussian errors ($5\%$ default) if uncertainty columns are missing or zero.
 - **Vectorized Batch Evaluation (`evaluate_batch`)**:
   - Evaluates thousands of parameter configurations in vectorized loops with numerical clipping and domain validation, processing $100,000+$ points in seconds.
@@ -86,19 +85,18 @@ Bridges the Separable Nonlinear Least Squares (SNLS) framework to SLE:
   $$\min_{\mathbf{c} \ge 0} \|\mathbf{W} (\mathbf{I}_{\text{exp}} - \mathbf{B}(q; \boldsymbol{\theta}_{\text{nl}})\mathbf{c})\|_2^2$$
   This solves the linear parameters in $<0.2$ ms with zero risk of scale-mismatch failure.
 - **Bounded Exploration (`explore_bounded_landscape`)**:
-  - Uniform linear grid scanning across the primary physical dimension (5–400 Å).
-  - 1D valley floor detection: identifies indices where $\chi^2_i < \chi^2_{i-1}$ and $\chi^2_i < \chi^2_{i+1}$.
+  - Uniform linear grid scanning across the primary physical dimension (5–4000 Å).
+  - 1D valley floor detection: identifies indices where $\chi_red^2_i < \chi_red^2_{i-1}$ and $\chi_red^2_i < \chi_red^2_{i+1}$.
   - Symmetric parabolic interpolation to refine valley floors:
     $$x^* = x_2 - \frac{\Delta x}{2} \left( \frac{\chi^2_3 - \chi^2_1}{\chi^2_3 - 2\chi^2_2 + \chi^2_1} \right)$$
   - Quasi-random log-uniform sampling over remaining nonlinear bounds.
   - Spatial clustering in normalized Euclidean parameter space: ensures returned candidate minima are separated by at least $\delta_{\min} = 10\text{--}12\%$ across bounds.
-- **Self-Contained Fallback**: Includes a native SciPy implementation so SLE operates completely independently even if `./Smart_SANS_parameter` is absent.
 
 ---
 
 ### 2.3 Landscape Sampling & Topology Engine (`sle.core.sampler`)
 
-The `LandscapeSampler` class explores the hypersurface geometry around local minima:
+The `LandscapeSampler` class explores the hypersurface geometry around the identified local minima:
 1. **Local Optimization (`fit`)**:
    - Refines candidate parameters using bounded Levenberg-Marquardt / Trust Region Reflective optimization (`scipy.optimize.least_squares`).
 2. **Jacobian & Hessian Estimation**:
@@ -116,9 +114,9 @@ The `LandscapeSampler` class explores the hypersurface geometry around local min
 4. **Manifold Sampling (`sample_manifold`)**:
    - **Eigenmode Line Walks**: Samples along $\pm \mathbf{v}_k$ scaled by $\sqrt{\Delta\chi^2 / \lambda_k}$ to map out the quadratic valley floor and non-linear valley curvature.
    - **Inflated Covariance Cloud**: Draws samples from multivariate normal $\mathcal{N}(\theta^*, \alpha C)$ to map the basin.
-   - **Acceptance Filtering**: Classifies points into Near-Optimal ($\chi^2 \le 12.0$) and Plausible Basin ($\chi^2 \le 100.0$).
-5. **Ridge/Valley Tracker (`trace_ridge_valley`)**:
-   - Tracks the parameter envelopes $[p_{\min}, p_{\max}]$ for both the near-optimal manifold ($\chi^2 \le 12$) and broad basin ($\chi^2 \le 100$).
+   - **Acceptance Filtering**: Classifies points into Near-Optimal ($\Delta\chi_{red}^2 \le 10$) and Plausible Basin ($\Delta\chi_{red}^2 \le 100$).
+   5. **Ridge/Valley Tracker (`trace_ridge_valley`)**:
+   - Tracks the parameter envelopes $[p_{\min}, p_{\max}]$ for both the near-optimal manifold ($\Delta\chi_{red}^2 \le 10$) and broad basin ($\Delta\chi_{red}^2 \le 100$).
 6. **Two-Stage Workflow (`explore_and_fit`)**:
    - Combines Stage 1 (Smart_SANS bounded exploration) and Stage 2 (deep local refinement, Hessian, eigenmodes, and manifold sampling) in a single call.
 
@@ -134,7 +132,7 @@ The `LandscapeMetric` class converts raw matrix mathematics into interpretable p
   Dimensionless curvature $C_i = (\theta_i^*)^2 H_{ii}$.
 - **Identifiability Classification**:
   - `Well-Identified (Stiff)`: High sensitivity, high curvature, low parameter correlation.
-  - `Degenerate Valley (Correlated)`: High sensitivity, but high correlation ($|R_{ij}| > 0.85$) causing flat valleys.
+  - `Degenerate Valley (Correlated)`: High sensitivity, but high correlation ($|R_{ij}| > 0.7$) causing flat valleys.
   - `Sloppy / Insensitive`: Low curvature ($<1\%$ of maximum), parameter varies widely without altering fit.
 - **Answering the 6 Core Scientific Questions**:
   1. *Is the fitted solution unique?* (Evaluates condition number $\kappa(H) = \lambda_{\max} / \lambda_{\min}$).
@@ -153,8 +151,8 @@ Generates publication-quality interactive **Plotly** figures:
 2. `plot_chi2_contour`: 2D slice contour map of $\chi^2(p_x, p_y)$ with colorbar and confidence contour line.
 3. `plot_correlation_matrix`: Annotated heatmap of parameter correlations $R_{ij}$.
 4. `plot_sloppy_directions`: Dual-panel figure showing eigenvalue spectrum bar chart and parameter participation matrix.
-5. `plot_ridge_valley`: 2D scatter projection of the accepted manifold points colored by $\chi^2$, featuring global best-fit star and candidate local minima diamonds.
-6. `plot_solution_cloud`: 2D dimensionality reduction (UMAP or PCA) of high-dimensional parameter configurations colored by $\chi^2$.
+5. `plot_ridge_valley`: 2D scatter projection of the accepted manifold points colored by $\chi_red^2$, featuring global best-fit star and candidate local minima diamonds.
+6. `plot_solution_cloud`: 2D dimensionality reduction (UMAP or PCA) of high-dimensional parameter configurations colored by $\chi_red^2$.
 
 ---
 
@@ -165,7 +163,7 @@ Provides comprehensive serialization for archival and publication:
   - `/metadata`: Model name, timestamp, fit status.
   - `/parameters`: Names, optimal values, standard errors.
   - `/landscape`: Jacobian, Hessian, covariance matrix, correlation matrix, eigenvalues, eigenvectors.
-  - `/manifold`: Matrix of accepted parameter sets, $\chi^2$ values, and 2D UMAP embeddings.
+  - `/manifold`: Matrix of accepted parameter sets, $\chi_red^2$ values, and 2D UMAP embeddings.
 - **Publication PDF Report (`export_to_pdf`)**:
   - Formatted via ReportLab.
   - Executive summary callout box with verbal topological verdict.
@@ -179,7 +177,7 @@ Provides comprehensive serialization for archival and publication:
 
 A full-featured Dash application:
 - **Session Caching**: Thread-safe in-memory cache keyed by `session_id`.
-- **Dynamic Reactive Updates**: Switching display choices (Narrow $<12$, Large Basin $<100$, Custom) instantly filters all views without re-computing the fit.
+- **Dynamic Reactive Updates**: Switching display choices (Narrow $<10$, Large Basin $<100$) instantly filters all views without re-computing the fit.
 - **Point-Click Inspection**: Clicking any point in the 2D solution cloud loads its parameters and immediately renders its scattering curve on the Data tab.
 - **Candidate Local Minima Comparison**: Dropdown selector overlays any alternative local minimum on the experimental data.
 
@@ -195,7 +193,7 @@ A typical session proceeds through the following lifecycle:
    Initial fit and manifold samples computed and cached in session.
 
 2. DATA LOADING:
-   User uploads experimental file (.dat) or selects bundled example.
+   User uploads experimental file.
    Parser validates q, I, dI -> immediately updates 1D plot and active experiment label.
 
 3. PARAMETER SELECTION:
@@ -212,7 +210,7 @@ A typical session proceeds through the following lifecycle:
    - Stage 2: UMAP dimensional reduction generates 2D solution cloud.
 
 5. INTERACTIVE EXPLORATION:
-   - User toggles between "Narrow Solution" (χ² < 12) and "Large Basin" (χ² < 100).
+   - User toggles between "Narrow Solution" (χ² < 10) and "Large Basin" (χ² < 100).
    - Summary table intervals, 2D valley tracker, and UMAP cloud filter interactively.
    - User selects Candidate #2 in dropdown -> alternative fit curve overlays on 1D data.
    - User clicks point in UMAP cloud -> exact point parameters overlay on 1D data.

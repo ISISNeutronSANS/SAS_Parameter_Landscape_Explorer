@@ -196,14 +196,36 @@ def generate_synthetic_data(
             "scale": 1.0,
             "background": 0.001,
         },
+        "barbell": {
+            "radius_bell": 40.0,
+            "radius": 15.0,
+            "length": 150.0,
+            "sld": 4.0,
+            "sld_solvent": 1.0,
+            "scale": 1.0,
+            "background": 0.001,
+        },
+        "capped_cylinder": {
+            "radius": 20.0,
+            "radius_cap": 25.0,
+            "length": 150.0,
+            "sld": 4.0,
+            "sld_solvent": 1.0,
+            "scale": 1.0,
+            "background": 0.001,
+        },
     }
 
+    kernel = load_model(model_name)
     p = standard_defaults.get(model_name, {}).copy()
+    if not p:
+        for kp in kernel.info.parameters.kernel_parameters + kernel.info.parameters.common_parameters:
+            if kp.name not in ("theta", "phi", "psi"):
+                p[kp.name] = float(kp.default)
     if params:
         p.update(params)
 
     dummy_data = SasmodelsData1D(x=q, y=np.ones_like(q), dy=np.ones_like(q))
-    kernel = load_model(model_name)
     calculator = DirectModel(dummy_data, kernel)
     i_true = calculator(**p)
 
@@ -316,6 +338,30 @@ class ModelEvaluator:
             if p.name not in params:
                 params.append(p.name)
         return params
+
+    def get_suggested_bounds(self, param_name: str) -> Tuple[float, float]:
+        """
+        Return sensible suggested physical exploration bounds (lower, upper) for a parameter.
+        """
+        raw_b = self.param_bounds.get(param_name, (0.0, 1e6))
+        val = abs(self.default_params.get(param_name, 1.0))
+        p = param_name.lower()
+        if "radius" in p or "length" in p or "thickness" in p:
+            low = max(raw_b[0], 1.0)
+            high = min(raw_b[1], 1000.0) if raw_b[1] < 1e5 else 1000.0
+        elif "sld" in p:
+            low = max(raw_b[0], -5.0)
+            high = min(raw_b[1], 20.0)
+        elif "scale" in p:
+            low = max(raw_b[0], 1e-4)
+            high = min(raw_b[1], 1000.0)
+        elif "background" in p:
+            low = max(raw_b[0], 0.0)
+            high = min(raw_b[1], 10.0)
+        else:
+            low = max(raw_b[0], 1e-4 if val > 0 else -100.0)
+            high = min(raw_b[1], max(val * 100.0, 100.0))
+        return (float(low), float(high))
 
     def evaluate(self, params: Optional[Dict[str, float]] = None) -> np.ndarray:
         """

@@ -38,25 +38,32 @@ class FitResult:
     manifold_samples: Optional[np.ndarray] = None
     manifold_chi2: Optional[np.ndarray] = None
     summary_text: str = ""
+    n_under_10: int = 0
     n_under_12: int = 0
     n_under_100: int = 0
-    target_threshold: float = 12.0
+    target_threshold: float = 10.0
     basin_threshold: float = 100.0
     all_param_names: List[str] = field(default_factory=list)
     fixed_params: Dict[str, float] = field(default_factory=dict)
     candidate_minima: List[Dict[str, Any]] = field(default_factory=list)
     selected_display_mode: str = "narrow"
-    selected_range: Tuple[float, float] = (0.0, 12.0)
+    selected_range: Tuple[float, float] = (0.0, 10.0)
 
     def get_solutions_in_range(
         self,
         min_chi2: float = 0.0,
-        max_chi2: float = 12.0,
+        max_chi2: float = 10.0,
+        relative: bool = True,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        """Filter manifold samples within [min_chi2, max_chi2]."""
+        """
+        Filter manifold samples within tolerance.
+        If relative is True, filters where (chi2 - chi2_min) in [min_chi2, max_chi2].
+        If relative is False, filters where chi2 in [min_chi2, max_chi2].
+        """
         if self.manifold_samples is None or len(self.manifold_samples) == 0:
             return np.empty((0, len(self.param_names))), np.empty((0,))
-        mask = (self.manifold_chi2 >= min_chi2) & (self.manifold_chi2 <= max_chi2)
+        metric_vals = (self.manifold_chi2 - self.chi2_min) if relative else self.manifold_chi2
+        mask = (metric_vals >= min_chi2) & (metric_vals <= max_chi2)
         if not np.any(mask):
             return np.empty((0, len(self.param_names))), np.empty((0,))
         return self.manifold_samples[mask], self.manifold_chi2[mask]
@@ -64,10 +71,11 @@ class FitResult:
     def get_param_ranges_for_range(
         self,
         min_chi2: float = 0.0,
-        max_chi2: float = 12.0,
+        max_chi2: float = 10.0,
+        relative: bool = True,
     ) -> Dict[str, Dict[str, float]]:
         """Calculate min, max, best for each parameter within [min_chi2, max_chi2]."""
-        samples, _ = self.get_solutions_in_range(min_chi2, max_chi2)
+        samples, _ = self.get_solutions_in_range(min_chi2, max_chi2, relative=relative)
         ranges = {}
         for i, name in enumerate(self.param_names):
             p_best = self.params.get(name, 0.0)
@@ -557,13 +565,13 @@ class LandscapeSampler:
         center = np.array([fit_result.params[k] for k in self.fit_params], dtype=np.float64)
         n_pars = len(self.fit_params)
 
-        # Thresholds: optimal target (default 12.0 or chi2_min + delta_chi2) and broad basin (default 100.0)
+        # Thresholds: optimal target (default chi2_min + 10.0) and broad basin (default chi2_min + 100.0)
         if target_chi2 is not None:
             opt_thresh = float(target_chi2)
         else:
-            opt_thresh = max(fit_result.chi2_min + delta_chi2, 12.0)
+            opt_thresh = fit_result.chi2_min + max(delta_chi2, 10.0)
 
-        basin_thresh = max(opt_thresh, float(max_chi2))
+        basin_thresh = max(opt_thresh, fit_result.chi2_min + float(max_chi2))
 
         all_candidate_batches = []
 
@@ -590,7 +598,7 @@ class LandscapeSampler:
 
         # 2. Multi-Scale Inflated Covariance Cloud (45% of samples)
         n_gauss = int(n_samples * 0.45)
-        cov_scale_factor = max(basin_thresh - fit_result.chi2_min, 12.0)
+        cov_scale_factor = max(basin_thresh - fit_result.chi2_min, 10.0)
         cov_scaled = fit_result.covariance * (cov_scale_factor * 2.0)
         ev_c, evec_c = np.linalg.eigh(cov_scaled)
         ev_c = np.maximum(ev_c, 1e-10)
@@ -667,10 +675,12 @@ class LandscapeSampler:
         accepted_samples = accepted_samples[sort_order]
         accepted_chi2 = accepted_chi2[sort_order]
 
+        dchi2 = accepted_chi2 - fit_result.chi2_min
         fit_result.manifold_samples = accepted_samples
         fit_result.manifold_chi2 = accepted_chi2
-        fit_result.n_under_12 = int(np.sum(accepted_chi2 <= 12.0))
-        fit_result.n_under_100 = int(np.sum(accepted_chi2 <= 100.0))
+        fit_result.n_under_10 = int(np.sum(dchi2 <= 10.0))
+        fit_result.n_under_12 = int(np.sum(dchi2 <= 12.0))
+        fit_result.n_under_100 = int(np.sum(dchi2 <= 100.0))
         fit_result.target_threshold = opt_thresh
         fit_result.basin_threshold = basin_thresh
 
@@ -716,7 +726,7 @@ class LandscapeSampler:
         delta_chi2: float = 1.0,
     ) -> Dict[str, Any]:
         """
-        Quantify both the near-optimal manifold (χ² <= 12) and broad acceptable basin (χ² <= 100).
+        Quantify both the near-optimal manifold (Δχ² <= 10) and broad acceptable basin (Δχ² <= 100).
         """
         if fit_result.manifold_samples is None or len(fit_result.manifold_samples) == 0:
             self.sample_manifold(fit_result, delta_chi2=delta_chi2)
@@ -725,10 +735,12 @@ class LandscapeSampler:
         chi2s = fit_result.manifold_chi2
         n_pts = len(samples)
 
-        mask_12 = chi2s <= 12.0
-        mask_100 = chi2s <= 100.0
+        dchi2 = chi2s - fit_result.chi2_min
+        mask_10 = dchi2 <= 10.0
+        mask_12 = dchi2 <= 12.0
+        mask_100 = dchi2 <= 100.0
 
-        samples_12 = samples[mask_12] if np.any(mask_12) else samples[: min(50, n_pts)]
+        samples_10 = samples[mask_10] if np.any(mask_10) else samples[: min(50, n_pts)]
         samples_100 = samples[mask_100] if np.any(mask_100) else samples
 
         param_ranges = {}
@@ -736,45 +748,49 @@ class LandscapeSampler:
         basin_statements = []
 
         for i, name in enumerate(self.fit_params):
-            vals_12 = samples_12[:, i]
+            vals_10 = samples_10[:, i]
             vals_100 = samples_100[:, i]
 
             p_best = fit_result.params[name]
-            p_min_12, p_max_12 = float(np.min(vals_12)), float(np.max(vals_12))
+            p_min_10, p_max_10 = float(np.min(vals_10)), float(np.max(vals_10))
             p_min_100, p_max_100 = float(np.min(vals_100)), float(np.max(vals_100))
 
             param_ranges[name] = {
                 "best": p_best,
-                "min_12": p_min_12,
-                "max_12": p_max_12,
+                "min_10": p_min_10,
+                "max_10": p_max_10,
+                "min_12": p_min_10,
+                "max_12": p_max_10,
                 "min_100": p_min_100,
                 "max_100": p_max_100,
-                "min": p_min_12,
-                "max": p_max_12,
+                "min": p_min_10,
+                "max": p_max_10,
             }
 
-            span_12 = p_max_12 - p_min_12
-            rel_12 = span_12 / (abs(p_best) + 1e-12)
-            if rel_12 > 0.05:
-                opt_statements.append(f"{name} [{p_min_12:.2f} - {p_max_12:.2f}]")
+            span_10 = p_max_10 - p_min_10
+            rel_10 = span_10 / (abs(p_best) + 1e-12)
+            if rel_10 > 0.05:
+                opt_statements.append(f"{name} [{p_min_10:.2f} - {p_max_10:.2f}]")
 
             span_100 = p_max_100 - p_min_100
             rel_100 = span_100 / (abs(p_best) + 1e-12)
             if rel_100 > 0.10:
                 basin_statements.append(f"{name} [{p_min_100:.2f} - {p_max_100:.2f}]")
 
+        n_u10 = int(np.sum(mask_10))
         n_u12 = int(np.sum(mask_12))
         n_u100 = int(np.sum(mask_100))
 
         summary = (
-            f"Identified {n_u12} solutions with χ² ≤ 12.0 (optimal valley: {', '.join(opt_statements) or 'compact'}) "
-            f"and {n_u100} solutions within broad basin χ² ≤ 100.0 (extending across {', '.join(basin_statements) or 'tight'}). "
+            f"Identified {n_u10} solutions with Δχ² ≤ 10.0 (optimal valley: {', '.join(opt_statements) or 'compact'}) "
+            f"and {n_u100} solutions within broad basin Δχ² ≤ 100.0 (extending across {', '.join(basin_statements) or 'tight'}). "
             f"Global minimum χ² = {fit_result.chi2_min:.3f}."
         )
 
         fit_result.summary_text = summary
         return {
             "summary": summary,
+            "n_under_10": n_u10,
             "n_under_12": n_u12,
             "n_under_100": n_u100,
             "param_ranges": param_ranges,

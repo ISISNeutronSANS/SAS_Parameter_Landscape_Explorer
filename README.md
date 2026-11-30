@@ -35,25 +35,25 @@ radius [45.2 - 60.1 Å] and volume fraction [0.07 - 0.14] while preserving χ² 
 C:\SAS_Landscape_Explorer\
 ├── sle/
 │   ├── core/
-│   │   ├── evaluator.py      # WP: Fast χ² evaluation engine (100k+ points, batch/parallel)
-│   │   ├── sampler.py        # WP: Landscape Sampling (Hessian exploration, H = V Λ V^T, ridge tracker)
-│   │   └── metrics.py        # WP5: FFSAS Extension (Sensitivity S, curvature C, identifiability)
+│   │   ├── evaluator.py      # WP1: Fast χ² evaluation engine (100k+ points, batch/parallel)
+│   │   ├── sampler.py        # WP3: Landscape Sampling (Hessian exploration, ridge tracker)
+│   │   └── metrics.py        # WP5: Sensitivity S, curvature C, identifiability
 │   ├── visualization/
 │   │   └── plots.py          # WP7: Interactive Plotly hypersurface maps, contours, UMAP cloud
 │   ├── io/
 │   │   └── export.py         # WP10: HDF5 dataset export & ReportLab publication PDF report
 │   └── interface/
 │       └── app.py            # WP9: 4-Tab Dash Web Application with point-click inspection
-├── tests/                    # Automated pytest suite (14 unit/integration tests)
+├── tests/                    # Automated pytest suite ( unit/integration tests)
 ├── run_sle.py                # Standalone launcher script
 └── pyproject.toml            # Package configuration
 ```
 
 ### 1. $\chi^2$ Evaluation Engine (`sle.core.evaluator`)
 - Interfaces seamlessly with `sasmodels` and `sasdata`.
-- Supports any valid sasmodels kernel without model-specific coding (benchmarked against `sphere`, `cylinder`, `ellipsoid`, and `core_shell_sphere`).
+- Supports any valid sasmodels kernel without model-specific coding (benchmarked against `sphere`, `cylinder`, `ellipsoid`, and `core_shell_sphere` with example data).
 - Vectorized and multiprocessing batch evaluation capable of processing **100,000+ parameter sets** in seconds.
-- Handles experimental data files (`.dat`, `.csv`, `.txt`) or generates realistic synthetic benchmark curves with Poisson/Gaussian noise.
+- Handles loading experimental data files with sasdata or generates realistic synthetic benchmark curves with Poisson/Gaussian noise.
 
 ### 2. Landscape Sampling Engine (`sle.core.sampler`)
 - Multi-start or bounded least-squares optimization to identify the global/local minimum $\theta^*$.
@@ -61,7 +61,7 @@ C:\SAS_Landscape_Explorer\
 - Eigendecomposition:
   $$H = V \Lambda V^T$$
 - Separation into **stiff directions** (large $\lambda$, tight physical constraints) and **sloppy directions** ($\lambda \ll \lambda_{max}$, flat unconstrained valleys).
-- Best-fit manifold generator tracing $\{\theta \mid \chi^2(\theta) \le \chi^2_{min} + \Delta\chi^2\}$.
+- Best-fit manifold generator tracing $\{\theta \mid \chi_{red}^2(\theta) \le \chi_{red}^2_{min} + \Delta\chi_{red}^2\}$. The threshold in reduced $\Delta\chi_{red}^2$ is selected as either narrow valley ($\Delta\chi_{red}^2 < 10$) or broad region ($\Delta\chi_{red}^2 < 100$).
 
 ### 3. FFSAS Extension & Identifiability (`sle.core.metrics`)
 - **Sensitivity Score $S(p)$:** Normalized FFSAS-inspired sensitivity measuring fractional parameter impact:
@@ -81,17 +81,17 @@ C:\SAS_Landscape_Explorer\
 
 ### 4. Hypersurface Maps & Visualizations (`sle.visualization.plots`)
 - **1D Data & Fit:** Log-log experimental curve with error bars, best-fit curve, candidate comparison curve, and weighted residuals subplot.
-- **2D $\chi^2$ Contour Maps:** Slice along any parameter pair $(p_x, p_y)$ with colorbar, minimum marker, and confidence boundary $\chi^2 = \chi^2_{min} + \Delta\chi^2$.
+- **2D reduced $\chi^2$ Contour Maps:** Slice along any parameter pair $(p_x, p_y)$ with colorbar, minimum marker, and confidence boundary $\chi_{red}^2 = \chi_{red}^2_{min} + \Delta\chi_{red}^2$.
 - **Correlation Matrix Heatmap:** Full Cramér-Rao parameter correlation matrix $R_{ij}$.
 - **Sloppy Direction Viewer:** Eigenvalue spectrum ranking bar chart on $\log_{10}$ scale paired with eigenvector parameter participation matrix ($v_{ik}^2$).
 - **Ridge/Valley Tracker:** Scatter mapping of the accepted manifold cloud.
-- **Interactive Solution Cloud (UMAP / PCA):** 2D dimensionality reduction of equivalent solution configurations colored by $\chi^2$. Clicking any point displays its parameter set and immediately overlays its simulated curve on the Data tab.
+- **Interactive Solution Cloud (UMAP):** 2D dimensionality reduction of equivalent solution configurations colored by $\chi_{red}^2$. Clicking any point displays its parameter set and immediately overlays its simulated curve on the Data tab.
 
 ### 5. Export Functionality (`sle.io.export`)
 - **HDF5 Export (`.h5`):**
   - `/parameters`: names, best-fit values, standard errors
   - `/landscape`: Hessian, covariance, correlation matrix, eigenvalues, eigenvectors
-  - `/manifold`: parameter_sets matrix, chi2 array, 2D UMAP/PCA embeddings
+  - `/manifold`: parameter_sets matrix, chi_red^2 array, 2D UMAP embeddings
 - **Publication PDF Report:**
   - Built with ReportLab
   - Executive topology verdict callout box
@@ -103,11 +103,9 @@ C:\SAS_Landscape_Explorer\
 - **Separable Nonlinear Least Squares (SNLS) & BVLS:** Decomposes models into linear (scale, background) and nonlinear parameters. Linear parameters are solved instantaneously to their exact mathematical optimum for every candidate configuration.
 - **Local Minima Discovery:** Evaluates bounded parameter space to discover multiple candidate local minima, which are then explored in depth with local refinement, Hessian analysis, and eigenmodes.
 - **User Display Choices:**
-  - **Narrow Solution ($\chi^2 < 12$):** Near-optimal equivalent solution valley.
-  - **Large Basin ($\chi^2 < 100$):** Broad basin of attraction and parameter tolerance.
-  - **Freely Selectable Range:** Custom $[\chi^2_{\min}, \chi^2_{\max}]$ interval with interactive controls.
+  - **Narrow Solution ($\Delta\chi^2 < 10$):** Near-optimal equivalent solution valley.
+  - **Large Basin ($\Delta\chi^2 < 100$):** Broad basin of attraction and parameter tolerance.
 - **Candidate Minima Inspector:** Interactive dropdown to overlay and compare alternative local minima directly on 1D scattering curves and residuals.
-- **Detailed User Guide:** See [SMART_SANS_EXPLORATION_GUIDE.md](SMART_SANS_EXPLORATION_GUIDE.md).
 
 ---
 
@@ -141,7 +139,7 @@ python run_sle.py --port 8050 --debug
 Open your browser at **`http://127.0.0.1:8050`**.
 
 #### Dashboard Features:
-1. **Sidebar:** Select SAS model (`sphere`, `cylinder`, `ellipsoid`, `core_shell_sphere`), choose synthetic or upload experimental data (`.dat`), select parameters to fit, and adjust tolerance $\Delta\chi^2$.
+1. **Sidebar:** Select SAS model, choose synthetic benchmark or upload experimental data, configure parameter exploration bounds, and select tolerance choice ($\Delta\chi^2 < 10$ or $< 100$).
 2. **Tab 1 (Data & Fit):** Review experimental data vs model curve and weighted residuals.
 3. **Tab 2 (Landscape):** Select any parameter pair to view interactive 2D $\chi^2$ contour maps and valley projections.
 4. **Tab 3 (Correlations & FFSAS):** Inspect parameter correlations, sloppy eigenmodes, and quantitative FFSAS identifiability answers.
