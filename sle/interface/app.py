@@ -1066,20 +1066,25 @@ def create_app() -> dash.Dash:
             # Candidate Local Minima Inspection Card
             candidate_card = None
             if getattr(fit_res, "candidate_minima", None):
-                active_cand_val = "none"
-                if selected_candidate and "index" in selected_candidate:
-                    active_cand_val = f"cand_{selected_candidate['index']}"
-
-                c_opts = [{"label": "None (Show Global Best Fit)", "value": "none"}]
+                c_opts = []
                 for c in fit_res.candidate_minima:
                     cid = c["candidate_id"]
                     c_chi = c.get("chi2_refined", c.get("chi2", 0.0))
                     is_g = c.get("is_global", False)
                     p_brief = ", ".join([f"{k}={v:.3g}" for k, v in list(c["params"].items())[:3]])
+                    status_lbl = "Global Best Fit" if is_g else "Local Min"
                     c_opts.append({
-                        "label": f"Candidate #{cid}: χ² = {c_chi:.3f} ({'Global Best' if is_g else 'Local Min'}) [{p_brief}]",
+                        "label": f"Candidate #{cid} ({status_lbl}): χ² = {c_chi:.3f} [{p_brief}]",
                         "value": f"cand_{cid}",
                     })
+
+                valid_vals = [opt["value"] for opt in c_opts]
+                active_cand_val = (
+                    f"cand_{selected_candidate['index']}"
+                    if (selected_candidate and f"cand_{selected_candidate.get('index')}" in valid_vals)
+                    else (valid_vals[0] if valid_vals else "none")
+                )
+
                 candidate_card = html.Div(
                     style={
                         "backgroundColor": "#f8fafc",
@@ -1093,7 +1098,7 @@ def create_app() -> dash.Dash:
                             style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "6px"},
                             children=[
                                 html.Span("🔍 Discovered Candidate Local Minima (Smart_SANS Bounded Exploration):", style={"fontWeight": "600", "fontSize": "13px", "color": "#1e293b"}),
-                                html.Span(f"{len(fit_res.candidate_minima)} Candidate(s) Found", style={"fontSize": "11px", "color": "#2563eb", "fontWeight": "600"}),
+                                html.Span(f"{len(fit_res.candidate_minima)} Candidate{'s' if len(fit_res.candidate_minima) != 1 else ''} Found", style={"fontSize": "11px", "color": "#2563eb", "fontWeight": "600"}),
                             ],
                         ),
                         dcc.Dropdown(
@@ -1110,8 +1115,8 @@ def create_app() -> dash.Dash:
             candidate_info = html.Div(
                 style={"marginTop": "14px", "padding": "12px", "backgroundColor": "#fffbeb", "border": "1px solid #fde68a", "borderRadius": "6px", "fontSize": "13px"},
                 children=[
-                    html.B("Candidate from Manifold: "),
-                    html.Span(f"χ² = {selected_candidate['chi2']:.3f} | " if selected_candidate else "None selected. Click any point in the Solution Cloud tab or select a Candidate Minimum above to overlay here!"),
+                    html.B("Selected Local Minimum / Cloud Point: "),
+                    html.Span(f"Candidate #{selected_candidate['index']} (χ² = {selected_candidate['chi2']:.3f}) | " if selected_candidate else "Showing Global Best Fit. Select an alternative local minimum above or click any point in the Solution Cloud tab to overlay here!"),
                     html.Span(", ".join([f"{k}={v:.3g}" for k, v in selected_candidate["params"].items()]) if selected_candidate else ""),
                 ],
             )
@@ -1328,13 +1333,15 @@ def create_app() -> dash.Dash:
             if f"cand_{c['candidate_id']}" == cand_val:
                 p_text = " | ".join([f"{k} = {v:.4g}" for k, v in list(c["params"].items())[:4]])
                 chi2_val = float(c.get("chi2_refined", c.get("chi2", 0.0)))
+                if c.get("is_global", False):
+                    return None, f"Candidate #{c['candidate_id']} (Global Best Fit, χ² = {chi2_val:.3f}): {p_text}"
                 return (
                     {
                         "index": c["candidate_id"],
                         "chi2": chi2_val,
                         "params": c["params"],
                     },
-                    f"Selected Candidate #{c['candidate_id']} (χ² = {chi2_val:.3f}): {p_text}",
+                    f"Selected Candidate #{c['candidate_id']} (Local Min, χ² = {chi2_val:.3f}): {p_text}",
                 )
         return None, ""
 

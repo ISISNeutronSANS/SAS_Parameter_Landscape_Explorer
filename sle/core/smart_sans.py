@@ -355,6 +355,8 @@ def explore_bounded_landscape(
             rec_copy["rank"] = 1
             rec_copy["distance_to_best"] = 0.0
             candidate_minima.append(rec_copy)
+            if len(candidate_minima) >= top_k_candidates:
+                break
             continue
 
         is_distinct = True
@@ -404,9 +406,9 @@ def explore_bounded_landscape(
         "linear_params": active_lin,
         "bounds": active_bounds,
         "n_evaluated": n_pts,
-        "n_candidates": len(candidate_minima),
+        "n_candidates": len(candidate_minima[:top_k_candidates]),
     }
-    return candidate_minima, all_samples, all_chi2, metadata
+    return candidate_minima[:top_k_candidates], all_samples, all_chi2, metadata
 
 
 __all__ = [

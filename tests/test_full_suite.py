@@ -567,9 +567,24 @@ def test_interface_candidate_selection_callback():
     assert payload["params"]["radius"] == 75.0
     assert "Candidate #2" in text
 
+    # Candidate 1 (Global Best Fit) returns None payload to show clean global best fit without redundant overlay
+    payload_1, text_1 = cb("cand_1", "test_sess_cand")
+    assert payload_1 is None
+    assert "Global Best Fit" in text_1
+
     payload_none, text_none = cb("none", "test_sess_cand")
     assert payload_none is None
     assert text_none == ""
+
+
+def test_candidate_slider_single_candidate():
+    """Verify that when n_candidates=1, only the single global minimum is discovered and returned."""
+    ev = ModelEvaluator("sphere")
+    sampler = LandscapeSampler(ev, fit_params=["radius", "scale"])
+    res = sampler.explore_and_fit(n_samples=200, n_candidates=1, n_manifold_samples=100)
+    assert len(res.candidate_minima) == 1
+    assert res.candidate_minima[0]["is_global"] is True
+    assert res.candidate_minima[0]["rank"] == 1
 
 
 def test_interface_render_all_tabs():

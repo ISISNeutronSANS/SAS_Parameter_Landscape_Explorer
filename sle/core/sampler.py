@@ -495,7 +495,7 @@ class LandscapeSampler:
             c["rank"] = idx + 1
             c["is_global"] = (idx == 0)
 
-        best_fit_res.candidate_minima = refined_minima
+        best_fit_res.candidate_minima = refined_minima[:n_candidates]
 
         # Manifold sampling around the discovered global minimum and candidate basins
         self.sample_manifold(

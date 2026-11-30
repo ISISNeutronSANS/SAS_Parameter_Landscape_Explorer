@@ -151,10 +151,10 @@ Four responsive tabs:
 3. **🔍 Discovered Candidate Local Minima Card**:
    - Rendered when Smart_SANS bounded exploration identifies candidates.
    - **Candidate Dropdown (`candidate-minima-dropdown`)**:
-     - Lists all discovered candidate local minima: e.g., `Candidate #1: χ² = 1.05 (Global Best)`, `Candidate #2: χ² = 8.42 (Local Min)`.
-     - Selecting a candidate immediately overlays its curve and residuals on the 1D graph. The dropdown stays on the selected candidate.
+     - Lists discovered candidates: e.g. `Candidate #1 (Global Best Fit): χ² = 1.05`, `Candidate #2 (Local Min): χ² = 8.42`. When Candidate Minima slider is set to 1, only Candidate #1 (Global Best Fit) is returned and displayed.
+     - Selecting an alternative local minimum immediately overlays its curve and residuals on the 1D graph for direct comparison with the global best fit. Selecting Candidate #1 displays the clean global best fit. The dropdown stays on the selected candidate.
    - **Candidate Parameter Details (`candidate-details-text`)**:
-     - Displays parameter values of the active candidate.
+     - Displays parameter values and $\chi^2$ of the active candidate.
 4. **Model Parameters Summary Table (`best_fit_card`)**:
    - Headers:
      - `Parameter`: Parameter symbol.
