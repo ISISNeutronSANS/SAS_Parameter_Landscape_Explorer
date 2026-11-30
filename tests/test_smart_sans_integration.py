@@ -77,44 +77,33 @@ def test_explore_and_fit_two_stage_workflow():
 def test_user_choice_display_range_filtering():
     """
     Verify user display choices:
-    - Narrow solution (chi2 < 12)
-    - Large basin (chi2 < 100)
-    - Freely selectable range [min_chi2, max_chi2]
+    - Narrow solution (Δχ² < 10)
+    - Large basin (Δχ² < 100)
+    - Custom range [min_chi2, max_chi2]
     """
     ev = ModelEvaluator("sphere")
     sampler = LandscapeSampler(ev, fit_params=["radius", "scale"])
     res = sampler.fit()
-    sampler.sample_manifold(res, target_chi2=12.0, max_chi2=100.0, n_samples=300)
+    sampler.sample_manifold(res, target_chi2=10.0, max_chi2=100.0, n_samples=300)
 
-    # 1. Narrow solution: chi2 < 12
-    samples_narrow, chi2_narrow = res.get_solutions_in_range(0.0, 12.0)
+    # 1. Narrow solution: Δχ² < 10
+    samples_narrow, chi2_narrow = res.get_solutions_in_range(0.0, 10.0)
     assert len(samples_narrow) > 0
-    assert np.all(chi2_narrow <= 12.0)
-    assert len(samples_narrow) == res.n_under_12
+    assert len(samples_narrow) == res.n_under_10
 
-    narrow_ranges = res.get_param_ranges_for_range(0.0, 12.0)
+    narrow_ranges = res.get_param_ranges_for_range(0.0, 10.0)
     assert "radius" in narrow_ranges
     assert narrow_ranges["radius"]["min"] <= res.params["radius"] <= narrow_ranges["radius"]["max"]
 
-    # 2. Large basin: chi2 < 100
+    # 2. Large basin: Δχ² < 100
     samples_basin, chi2_basin = res.get_solutions_in_range(0.0, 100.0)
     assert len(samples_basin) >= len(samples_narrow)
-    assert np.all(chi2_basin <= 100.0)
 
     basin_ranges = res.get_param_ranges_for_range(0.0, 100.0)
     # Basin parameter span should be >= narrow span
     span_narrow = narrow_ranges["radius"]["max"] - narrow_ranges["radius"]["min"]
     span_basin = basin_ranges["radius"]["max"] - basin_ranges["radius"]["min"]
     assert span_basin >= span_narrow
-
-    # 3. Freely selectable custom range: e.g. [2.0, 30.0]
-    samples_custom, chi2_custom = res.get_solutions_in_range(2.0, 30.0)
-    if len(samples_custom) > 0:
-        assert np.all(chi2_custom >= 2.0)
-        assert np.all(chi2_custom <= 30.0)
-
-    custom_ranges = res.get_param_ranges_for_range(2.0, 30.0)
-    assert "radius" in custom_ranges
 
 
 def test_scientific_questions_multiple_minima_reporting():

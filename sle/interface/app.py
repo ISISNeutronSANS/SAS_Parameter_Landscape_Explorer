@@ -49,19 +49,6 @@ CURATED_MODELS = [
 ]
 
 
-def find_example_data_files() -> List[Tuple[str, str]]:
-    """Locate built-in 1D SAS data files in sasmodels example directory."""
-    examples = []
-    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "sasmodels", "example"))
-    if os.path.exists(base_dir):
-        dat_files = glob.glob(os.path.join(base_dir, "09319*.dat"))
-        for f in sorted(dat_files):
-            examples.append((os.path.basename(f), f))
-    if not examples:
-        examples = [("093191_201.dat (ILL D22)", os.path.join(base_dir, "093191_201.dat"))]
-    return examples
-
-
 def parse_uploaded_data(contents: str, filename: str):
     """
     Parse uploaded file content into SasmodelsData1D using sasdata and robust ASCII fallback.
@@ -177,10 +164,6 @@ def create_app() -> dash.Dash:
         title="SAS Landscape Explorer",
         suppress_callback_exceptions=True,
     )
-
-    example_files = find_example_data_files()
-    example_options = [{"label": f" {label}", "value": path} for label, path in example_files]
-    default_example = example_files[0][1] if example_files else ""
 
     app_layout = html.Div(
         style={
@@ -715,76 +698,30 @@ def create_app() -> dash.Dash:
             max_ceiling = 100.0
 
         # Smart_SANS bounded exploration governed by candidate slider (> 0)
-        initial_p = None
-        candidate_minima_list = []
         cand_count = int(n_candidates if n_candidates is not None else 5)
 
         if is_deep_run and cand_count > 0:
-            try:
-                cands, _, _, smart_best = sampler.smart_bounded_exploration(
-                    n_samples=min(1500, n_samples),
-                    n_candidates=cand_count,
-                    target_chi2=100.0,
-                )
-                candidate_minima_list = cands
-                if smart_best:
-                    initial_p = smart_best
-            except Exception:
-                _, _, global_best = sampler.global_basin_search(n_samples=min(1200, n_samples), target_chi2=100.0)
-                if global_best:
-                    initial_p = global_best
-        elif cached and "fit_result" in cached and cached["fit_result"].model_name == model_name:
-            initial_p = cached["fit_result"].params.copy()
-
-        # Explore candidates in more depth with the existing framework
-        if is_deep_run and candidate_minima_list:
-            refined_minima = []
-            best_fit_res = None
-            best_chi2 = float("inf")
-            for c in candidate_minima_list:
-                try:
-                    c_fit = sampler.fit(initial_params=c["params"])
-                    is_dup = False
-                    for prev in refined_minima:
-                        dist_sq = sum(((c_fit.params[p] - prev["params"][p]) / max(sampler.bounds[p][1] - sampler.bounds[p][0], 1e-9))**2 for p in fit_params)
-                        if np.sqrt(dist_sq / max(len(fit_params), 1)) < 0.03:
-                            is_dup = True
-                            break
-                    refined_minima.append({
-                        "candidate_id": c["candidate_id"],
-                        "rank": c["rank"],
-                        "initial_chi2": float(c["chi2"]),
-                        "chi2_refined": float(c_fit.chi2_min),
-                        "params": c_fit.params,
-                        "std_errors": c_fit.std_errors,
-                        "is_duplicate": is_dup,
-                        "distance_to_best": float(c.get("distance_to_best", 0.0)),
-                    })
-                    if c_fit.chi2_min < best_chi2:
-                        best_chi2 = c_fit.chi2_min
-                        best_fit_res = c_fit
-                except Exception:
-                    continue
-            if best_fit_res is not None:
-                fit_res = best_fit_res
-                refined_minima.sort(key=lambda x: x.get("chi2_refined", 1e9))
-                for idx, c in enumerate(refined_minima):
-                    c["rank"] = idx + 1
-                    c["is_global"] = (idx == 0)
-                fit_res.candidate_minima = refined_minima
-            else:
-                fit_res = sampler.fit(initial_params=initial_p)
+            fit_res = sampler.explore_and_fit(
+                n_samples=min(1500, n_samples),
+                n_candidates=cand_count,
+                target_chi2=100.0,
+                delta_chi2=10.0,
+                n_manifold_samples=sample_count,
+            )
+            samples = fit_res.manifold_samples
+            chi2s = fit_res.manifold_chi2
+            ridge_info = sampler.trace_ridge_valley(fit_res, delta_chi2=10.0)
         else:
+            initial_p = cached.get("fit_result").params.copy() if (cached and "fit_result" in cached and cached["fit_result"].model_name == model_name) else None
             fit_res = sampler.fit(initial_params=initial_p)
-
-        samples, chi2s = sampler.sample_manifold(
-            fit_res,
-            target_chi2=target_ceiling,
-            max_chi2=max_ceiling,
-            delta_chi2=10.0,
-            n_samples=sample_count,
-        )
-        ridge_info = sampler.trace_ridge_valley(fit_res, delta_chi2=10.0)
+            samples, chi2s = sampler.sample_manifold(
+                fit_res,
+                target_chi2=target_ceiling,
+                max_chi2=max_ceiling,
+                delta_chi2=10.0,
+                n_samples=sample_count,
+            )
+            ridge_info = sampler.trace_ridge_valley(fit_res, delta_chi2=10.0)
 
         # Synchronize evaluator default parameters with updated best fit
         ev.default_params.update(fit_res.params)

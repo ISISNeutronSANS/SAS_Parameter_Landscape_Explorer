@@ -500,7 +500,7 @@ class LandscapeSampler:
         # Manifold sampling around the discovered global minimum and candidate basins
         self.sample_manifold(
             best_fit_res,
-            target_chi2=12.0,
+            target_chi2=10.0,
             max_chi2=100.0,
             delta_chi2=delta_chi2,
             n_samples=n_manifold_samples,

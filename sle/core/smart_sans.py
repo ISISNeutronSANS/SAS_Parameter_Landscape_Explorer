@@ -409,27 +409,11 @@ def explore_bounded_landscape(
     return candidate_minima, all_samples, all_chi2, metadata
 
 
-class BasisLibrary:
-    """Lightweight placeholder for precomputed response libraries."""
-    pass
-
-
-def generate_library(*args, **kwargs):
-    raise NotImplementedError("Library generation requires Smart_SANS_parameter repository.")
-
-
-def get_starting_guess(*args, **kwargs):
-    raise NotImplementedError("Response library queries require Smart_SANS_parameter repository.")
-
-
 __all__ = [
     "explore_bounded_landscape",
     "inspect_model_parameters",
     "construct_basis_matrix",
     "solve_bvls",
     "extract_fingerprint",
-    "BasisLibrary",
-    "generate_library",
-    "get_starting_guess",
     "load_kernel_safe",
 ]
