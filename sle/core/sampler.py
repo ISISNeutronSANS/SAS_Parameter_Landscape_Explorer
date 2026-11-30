@@ -38,12 +38,55 @@ class FitResult:
     manifold_samples: Optional[np.ndarray] = None
     manifold_chi2: Optional[np.ndarray] = None
     summary_text: str = ""
+    n_under_10: int = 0
     n_under_12: int = 0
     n_under_100: int = 0
-    target_threshold: float = 12.0
+    target_threshold: float = 10.0
     basin_threshold: float = 100.0
     all_param_names: List[str] = field(default_factory=list)
     fixed_params: Dict[str, float] = field(default_factory=dict)
+    candidate_minima: List[Dict[str, Any]] = field(default_factory=list)
+    selected_display_mode: str = "narrow"
+    selected_range: Tuple[float, float] = (0.0, 10.0)
+
+    def get_solutions_in_range(
+        self,
+        min_chi2: float = 0.0,
+        max_chi2: float = 10.0,
+        relative: bool = True,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Filter manifold samples within tolerance.
+        If relative is True, filters where (chi2 - chi2_min) in [min_chi2, max_chi2].
+        If relative is False, filters where chi2 in [min_chi2, max_chi2].
+        """
+        if self.manifold_samples is None or len(self.manifold_samples) == 0:
+            return np.empty((0, len(self.param_names))), np.empty((0,))
+        metric_vals = (self.manifold_chi2 - self.chi2_min) if relative else self.manifold_chi2
+        mask = (metric_vals >= min_chi2) & (metric_vals <= max_chi2)
+        if not np.any(mask):
+            return np.empty((0, len(self.param_names))), np.empty((0,))
+        return self.manifold_samples[mask], self.manifold_chi2[mask]
+
+    def get_param_ranges_for_range(
+        self,
+        min_chi2: float = 0.0,
+        max_chi2: float = 10.0,
+        relative: bool = True,
+    ) -> Dict[str, Dict[str, float]]:
+        """Calculate min, max, best for each parameter within [min_chi2, max_chi2]."""
+        samples, _ = self.get_solutions_in_range(min_chi2, max_chi2, relative=relative)
+        ranges = {}
+        for i, name in enumerate(self.param_names):
+            p_best = self.params.get(name, 0.0)
+            if len(samples) > 0:
+                p_min = float(np.min(samples[:, i]))
+                p_max = float(np.max(samples[:, i]))
+            else:
+                p_min = p_best
+                p_max = p_best
+            ranges[name] = {"best": p_best, "min": p_min, "max": p_max}
+        return ranges
 
 
 class LandscapeSampler:
@@ -296,6 +339,177 @@ class LandscapeSampler:
                 ranges[p] = (max(def_val * 0.1, 1e-4), def_val * 10.0)
         return ranges
 
+    def smart_bounded_exploration(
+        self,
+        n_samples: int = 1500,
+        n_candidates: int = 5,
+        min_separation: float = 0.12,
+        target_chi2: float = 100.0,
+        random_seed: int = 42,
+        library: Optional[Any] = None,
+    ) -> Tuple[List[Dict[str, Any]], np.ndarray, np.ndarray, Optional[Dict[str, float]]]:
+        """
+        Explore the landscape over a bounded range of parameters using Smart_SANS_parameters
+        (Separable Nonlinear Least Squares + BVLS) to find candidates for local minima.
+
+        For each candidate configuration of nonlinear parameters, linear parameters
+        (scale, background) are solved in closed-form/BVLS to their exact optimal values.
+        Identifies well-separated candidate local minima across the bounded parameter landscape.
+
+        Returns:
+            candidate_minima: List of candidate local minima dictionaries
+            accepted_samples: Parameter configurations with chi2 <= target_chi2 (or best)
+            accepted_chi2: Chi2 values for accepted configurations
+            best_params: Parameter dictionary for the top candidate
+        """
+        from .smart_sans import explore_bounded_landscape
+
+        all_1d = self.evaluator.get_fitable_1d_parameters()
+        fixed = {k: float(self.evaluator.default_params[k]) for k in all_1d if k not in self.fit_params}
+
+        # Determine exploration bounds: data-informed ranges merged with parameter bounds
+        p_ranges = self.get_data_informed_ranges()
+        explore_bounds = {k: v for k, v in p_ranges.items()}
+        if self.bounds:
+            for k, (b_low, b_high) in self.bounds.items():
+                if k in explore_bounds:
+                    explore_bounds[k] = (max(explore_bounds[k][0], b_low), min(explore_bounds[k][1], b_high))
+                else:
+                    explore_bounds[k] = (b_low, b_high)
+
+        candidates, all_samples_raw, all_chi2, meta = explore_bounded_landscape(
+            kernel=self.evaluator.model,
+            q=self.evaluator.data.x,
+            intensity=self.evaluator.data.y,
+            uncertainty=self.evaluator.data.dy,
+            bounds=explore_bounds,
+            fixed_params=fixed,
+            default_params=self.evaluator.default_params,
+            n_samples=n_samples,
+            top_k_candidates=n_candidates,
+            min_separation_ratio=min_separation,
+            random_seed=random_seed,
+            library=library,
+        )
+
+        # Map all_samples to self.fit_params columns
+        meta_names = meta.get("param_names", [])
+        if len(all_samples_raw) > 0 and len(meta_names) > 0:
+            samples_projected = np.empty((len(all_samples_raw), len(self.fit_params)), dtype=np.float64)
+            for j, p in enumerate(self.fit_params):
+                if p in meta_names:
+                    idx = meta_names.index(p)
+                    samples_projected[:, j] = all_samples_raw[:, idx]
+                else:
+                    samples_projected[:, j] = self.evaluator.default_params.get(p, 0.0)
+        else:
+            samples_projected = np.empty((0, len(self.fit_params)), dtype=np.float64)
+
+        best_p = candidates[0]["params"].copy() if candidates else None
+
+        # Filter points by target_chi2
+        mask = np.isfinite(all_chi2) & (all_chi2 <= target_chi2)
+        if not np.any(mask) and len(all_chi2) > 0:
+            top_idx = np.argsort(all_chi2)[: min(100, len(all_chi2))]
+            mask = np.zeros(len(all_chi2), dtype=bool)
+            mask[top_idx] = True
+
+        return candidates, samples_projected[mask], all_chi2[mask], best_p
+
+    def explore_and_fit(
+        self,
+        n_samples: int = 1500,
+        n_candidates: int = 5,
+        min_separation: float = 0.12,
+        target_chi2: float = 100.0,
+        delta_chi2: float = 1.0,
+        n_manifold_samples: int = 2500,
+        random_seed: int = 42,
+        library: Optional[Any] = None,
+    ) -> FitResult:
+        """
+        Full two-stage workflow:
+        1. Explore the landscape over a bounded range with Smart_SANS_parameters to find candidates
+           for local minima.
+        2. Explore candidates in more depth with the existing framework (local least-squares refinement,
+           Hessian, eigendecomposition, stiff/sloppy classification, manifold sampling, and ridge tracking).
+        """
+        # Stage 1: Smart SANS bounded exploration
+        candidates, _, _, best_initial_p = self.smart_bounded_exploration(
+            n_samples=n_samples,
+            n_candidates=n_candidates,
+            min_separation=min_separation,
+            target_chi2=target_chi2,
+            random_seed=random_seed,
+            library=library,
+        )
+
+        # Stage 2: Explore candidates in more depth
+        refined_minima = []
+        best_fit_res = None
+        best_chi2 = float("inf")
+
+        for cand in candidates:
+            cand_p = cand["params"]
+            try:
+                cand_fit = self.fit(initial_params=cand_p)
+                # Check for convergence to an existing basin
+                is_duplicate = False
+                for prev in refined_minima:
+                    dist_sq = 0.0
+                    for p in self.fit_params:
+                        low, high = self.bounds[p]
+                        span = max(high - low, 1e-9)
+                        d = (cand_fit.params[p] - prev["params"][p]) / span
+                        dist_sq += d * d
+                    norm_dist = np.sqrt(dist_sq / max(len(self.fit_params), 1))
+                    if norm_dist < 0.03:
+                        is_duplicate = True
+                        prev["basin_count"] = prev.get("basin_count", 1) + 1
+                        break
+
+                cand_record = {
+                    "candidate_id": cand["candidate_id"],
+                    "rank": cand["rank"],
+                    "initial_chi2": float(cand["chi2"]),
+                    "chi2_refined": float(cand_fit.chi2_min),
+                    "params": cand_fit.params,
+                    "std_errors": cand_fit.std_errors,
+                    "is_duplicate": is_duplicate,
+                    "distance_to_best": float(cand.get("distance_to_best", 0.0)),
+                }
+                refined_minima.append(cand_record)
+
+                if cand_fit.chi2_min < best_chi2:
+                    best_chi2 = cand_fit.chi2_min
+                    best_fit_res = cand_fit
+            except Exception:
+                continue
+
+        if best_fit_res is None:
+            best_fit_res = self.fit(initial_params=best_initial_p)
+
+        # Mark global minimum and rank refined candidates
+        refined_minima.sort(key=lambda c: c.get("chi2_refined", 1e9))
+        for idx, c in enumerate(refined_minima):
+            c["rank"] = idx + 1
+            c["is_global"] = (idx == 0)
+
+        best_fit_res.candidate_minima = refined_minima[:n_candidates]
+
+        # Manifold sampling around the discovered global minimum and candidate basins
+        self.sample_manifold(
+            best_fit_res,
+            target_chi2=10.0,
+            max_chi2=100.0,
+            delta_chi2=delta_chi2,
+            n_samples=n_manifold_samples,
+            random_seed=random_seed,
+        )
+        self.trace_ridge_valley(best_fit_res, delta_chi2=delta_chi2)
+
+        return best_fit_res
+
     def global_basin_search(
         self,
         n_samples: int = 2000,
@@ -306,82 +520,27 @@ class LandscapeSampler:
         Explore wide parameter space using analytical dimension scanning and quasi-random
         log-uniform sampling to discover basins where reduced χ² < 100 and ideally < 12.
         Refines with local least-squares from the best candidate to lock onto the correct parameter range.
+        Delegates to smart_bounded_exploration (SNLS + BVLS) for optimal performance and consistency.
         """
-        rng = np.random.default_rng(random_seed)
-        p_ranges = self.get_data_informed_ranges()
-        n_pars = len(self.fit_params)
-
-        all_candidates_list = []
-
-        # 1. Analytical scale & geometric dimension multi-grid scan
-        q = self.evaluator.data.x
-        y = self.evaluator.data.y
-        w = self.evaluator._inv_dy_sq
-        geom_params = [p for p in self.fit_params if "radius" in p or "length" in p or "thickness" in p]
-
-        if geom_params:
-            primary_p = geom_params[0]
-            low_r, high_r = p_ranges.get(primary_p, (5.0, 300.0))
-            for r_val in np.linspace(low_r, high_r, 60):
-                p_cand = self.evaluator.default_params.copy()
-                p_cand[primary_p] = float(r_val)
-                p_cand["scale"] = 1.0
-                p_cand["background"] = 0.0
-                try:
-                    f0 = self.evaluator.evaluate(p_cand)
-                    denom = np.dot(f0 * f0, w)
-                    if denom > 0:
-                        s_opt = max(float(np.dot(y * f0, w) / denom), 1e-6)
-                        row = [s_opt if k == "scale" else (r_val if k == primary_p else float(p_cand[k])) for k in self.fit_params]
-                        all_candidates_list.append(row)
-                except Exception:
-                    pass
-
-        # 2. Quasi-random log-uniform sampling across wide bounds
-        n_rand = max(n_samples - len(all_candidates_list), 200)
-        rand_cands = np.empty((n_rand, n_pars), dtype=np.float64)
-        for j, k in enumerate(self.fit_params):
-            low, high = p_ranges.get(k, self.bounds[k])
-            if "scale" in k:
-                log_low, log_high = np.log10(max(low, 1e-5)), np.log10(max(high, 1e-4))
-                rand_cands[:, j] = 10 ** rng.uniform(log_low, log_high, n_rand)
-            elif "radius" in k or "length" in k or "thickness" in k:
-                log_low, log_high = np.log10(max(low, 1.0)), np.log10(max(high, 10.0))
-                rand_cands[:, j] = 10 ** rng.uniform(log_low, log_high, n_rand)
-            else:
-                rand_cands[:, j] = rng.uniform(low, high, n_rand)
-
-        if all_candidates_list:
-            scan_arr = np.array(all_candidates_list, dtype=np.float64)
-            candidates = np.vstack([scan_arr, rand_cands])
-        else:
-            candidates = rand_cands
-
-        # Clip inside parameter bounds
-        for j, k in enumerate(self.fit_params):
-            low, high = self.bounds[k]
-            candidates[:, j] = np.clip(candidates[:, j], low, high)
-
-        chi2_vals = self.evaluator.evaluate_batch(candidates, param_names=self.fit_params)
-
-        valid_mask = np.isfinite(chi2_vals)
-        candidates = candidates[valid_mask]
-        chi2_vals = chi2_vals[valid_mask]
+        candidates, accepted_samples, accepted_chi2, best_initial = self.smart_bounded_exploration(
+            n_samples=n_samples,
+            n_candidates=5,
+            target_chi2=target_chi2,
+            random_seed=random_seed,
+        )
 
         best_p_dict = None
-        if len(chi2_vals) > 0:
-            sort_idx = np.argsort(chi2_vals)
-            best_cand = candidates[sort_idx[0]]
-            cand_dict = {name: float(best_cand[j]) for j, name in enumerate(self.fit_params)}
-
+        if best_initial is not None:
             try:
-                opt = self.fit(initial_params=cand_dict)
+                opt = self.fit(initial_params=best_initial)
                 best_p_dict = opt.params
             except Exception:
-                best_p_dict = cand_dict
+                best_p_dict = best_initial
 
-        low_mask = chi2_vals <= target_chi2
-        return candidates[low_mask], chi2_vals[low_mask], best_p_dict
+        low_mask = accepted_chi2 <= target_chi2
+        if np.any(low_mask):
+            return accepted_samples[low_mask], accepted_chi2[low_mask], best_p_dict
+        return accepted_samples, accepted_chi2, best_p_dict
 
     def sample_manifold(
         self,
@@ -406,13 +565,13 @@ class LandscapeSampler:
         center = np.array([fit_result.params[k] for k in self.fit_params], dtype=np.float64)
         n_pars = len(self.fit_params)
 
-        # Thresholds: optimal target (default 12.0 or chi2_min + delta_chi2) and broad basin (default 100.0)
+        # Thresholds: optimal target (default chi2_min + 10.0) and broad basin (default chi2_min + 100.0)
         if target_chi2 is not None:
             opt_thresh = float(target_chi2)
         else:
-            opt_thresh = max(fit_result.chi2_min + delta_chi2, 12.0)
+            opt_thresh = fit_result.chi2_min + max(delta_chi2, 10.0)
 
-        basin_thresh = max(opt_thresh, float(max_chi2))
+        basin_thresh = max(opt_thresh, fit_result.chi2_min + float(max_chi2))
 
         all_candidate_batches = []
 
@@ -439,7 +598,7 @@ class LandscapeSampler:
 
         # 2. Multi-Scale Inflated Covariance Cloud (45% of samples)
         n_gauss = int(n_samples * 0.45)
-        cov_scale_factor = max(basin_thresh - fit_result.chi2_min, 12.0)
+        cov_scale_factor = max(basin_thresh - fit_result.chi2_min, 10.0)
         cov_scaled = fit_result.covariance * (cov_scale_factor * 2.0)
         ev_c, evec_c = np.linalg.eigh(cov_scaled)
         ev_c = np.maximum(ev_c, 1e-10)
@@ -516,10 +675,12 @@ class LandscapeSampler:
         accepted_samples = accepted_samples[sort_order]
         accepted_chi2 = accepted_chi2[sort_order]
 
+        dchi2 = accepted_chi2 - fit_result.chi2_min
         fit_result.manifold_samples = accepted_samples
         fit_result.manifold_chi2 = accepted_chi2
-        fit_result.n_under_12 = int(np.sum(accepted_chi2 <= 12.0))
-        fit_result.n_under_100 = int(np.sum(accepted_chi2 <= 100.0))
+        fit_result.n_under_10 = int(np.sum(dchi2 <= 10.0))
+        fit_result.n_under_12 = int(np.sum(dchi2 <= 12.0))
+        fit_result.n_under_100 = int(np.sum(dchi2 <= 100.0))
         fit_result.target_threshold = opt_thresh
         fit_result.basin_threshold = basin_thresh
 
@@ -565,7 +726,7 @@ class LandscapeSampler:
         delta_chi2: float = 1.0,
     ) -> Dict[str, Any]:
         """
-        Quantify both the near-optimal manifold (χ² <= 12) and broad acceptable basin (χ² <= 100).
+        Quantify both the near-optimal manifold (Δχ² <= 10) and broad acceptable basin (Δχ² <= 100).
         """
         if fit_result.manifold_samples is None or len(fit_result.manifold_samples) == 0:
             self.sample_manifold(fit_result, delta_chi2=delta_chi2)
@@ -574,10 +735,12 @@ class LandscapeSampler:
         chi2s = fit_result.manifold_chi2
         n_pts = len(samples)
 
-        mask_12 = chi2s <= 12.0
-        mask_100 = chi2s <= 100.0
+        dchi2 = chi2s - fit_result.chi2_min
+        mask_10 = dchi2 <= 10.0
+        mask_12 = dchi2 <= 12.0
+        mask_100 = dchi2 <= 100.0
 
-        samples_12 = samples[mask_12] if np.any(mask_12) else samples[: min(50, n_pts)]
+        samples_10 = samples[mask_10] if np.any(mask_10) else samples[: min(50, n_pts)]
         samples_100 = samples[mask_100] if np.any(mask_100) else samples
 
         param_ranges = {}
@@ -585,45 +748,49 @@ class LandscapeSampler:
         basin_statements = []
 
         for i, name in enumerate(self.fit_params):
-            vals_12 = samples_12[:, i]
+            vals_10 = samples_10[:, i]
             vals_100 = samples_100[:, i]
 
             p_best = fit_result.params[name]
-            p_min_12, p_max_12 = float(np.min(vals_12)), float(np.max(vals_12))
+            p_min_10, p_max_10 = float(np.min(vals_10)), float(np.max(vals_10))
             p_min_100, p_max_100 = float(np.min(vals_100)), float(np.max(vals_100))
 
             param_ranges[name] = {
                 "best": p_best,
-                "min_12": p_min_12,
-                "max_12": p_max_12,
+                "min_10": p_min_10,
+                "max_10": p_max_10,
+                "min_12": p_min_10,
+                "max_12": p_max_10,
                 "min_100": p_min_100,
                 "max_100": p_max_100,
-                "min": p_min_12,
-                "max": p_max_12,
+                "min": p_min_10,
+                "max": p_max_10,
             }
 
-            span_12 = p_max_12 - p_min_12
-            rel_12 = span_12 / (abs(p_best) + 1e-12)
-            if rel_12 > 0.05:
-                opt_statements.append(f"{name} [{p_min_12:.2f} - {p_max_12:.2f}]")
+            span_10 = p_max_10 - p_min_10
+            rel_10 = span_10 / (abs(p_best) + 1e-12)
+            if rel_10 > 0.05:
+                opt_statements.append(f"{name} [{p_min_10:.2f} - {p_max_10:.2f}]")
 
             span_100 = p_max_100 - p_min_100
             rel_100 = span_100 / (abs(p_best) + 1e-12)
             if rel_100 > 0.10:
                 basin_statements.append(f"{name} [{p_min_100:.2f} - {p_max_100:.2f}]")
 
+        n_u10 = int(np.sum(mask_10))
         n_u12 = int(np.sum(mask_12))
         n_u100 = int(np.sum(mask_100))
 
         summary = (
-            f"Identified {n_u12} solutions with χ² ≤ 12.0 (optimal valley: {', '.join(opt_statements) or 'compact'}) "
-            f"and {n_u100} solutions within broad basin χ² ≤ 100.0 (extending across {', '.join(basin_statements) or 'tight'}). "
+            f"Identified {n_u10} solutions with Δχ² ≤ 10.0 (optimal valley: {', '.join(opt_statements) or 'compact'}) "
+            f"and {n_u100} solutions within broad basin Δχ² ≤ 100.0 (extending across {', '.join(basin_statements) or 'tight'}). "
             f"Global minimum χ² = {fit_result.chi2_min:.3f}."
         )
 
         fit_result.summary_text = summary
         return {
             "summary": summary,
+            "n_under_10": n_u10,
             "n_under_12": n_u12,
             "n_under_100": n_u100,
             "param_ranges": param_ranges,

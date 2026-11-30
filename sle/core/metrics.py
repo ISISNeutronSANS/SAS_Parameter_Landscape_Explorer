@@ -158,18 +158,41 @@ class LandscapeMetric:
         }
 
         # 4. Are multiple minima present?
-        # Based on curvature positivity and manifold continuity
+        # Based on curvature positivity and empirical candidate minima from bounded exploration
         min_ev = self.eigenvalues[-1]
         has_negative_curvature = min_ev < -1e-8
-        answers["multiple_minima"] = {
-            "saddle_point": has_negative_curvature,
-            "explanation": (
+        candidates = getattr(self.result, "candidate_minima", [])
+        distinct_minima = [c for c in candidates if not c.get("is_duplicate", False) and c.get("chi2_refined", c.get("chi2", 1e9)) <= 100.0]
+
+        if len(distinct_minima) > 1:
+            cand_details = []
+            for c in distinct_minima[:4]:
+                p_summary = ", ".join([f"{k}={v:.3g}" for k, v in list(c["params"].items())[:3]])
+                c_chi2 = c.get("chi2_refined", c.get("chi2", 0.0))
+                cand_details.append(f"Candidate #{c['candidate_id']}: χ² = {c_chi2:.3f} [{p_summary}]")
+            multimodal_explanation = (
+                f"Smart_SANS bounded exploration detected {len(distinct_minima)} distinct local minima "
+                f"with χ² ≤ 100 across the bounded parameter landscape:\n"
+                + "\n".join(cand_details)
+                + "\nMultiple distinct structural basins fit the data within plausible thresholds."
+            )
+            has_multimodal = True
+        else:
+            multimodal_explanation = (
                 "The local Hessian is positive semi-definite; the immediate neighborhood is convex. "
+                "Smart_SANS bounded exploration confirms a single dominant basin of attraction within the explored bounds. "
                 "However, along the identified sloppy modes, the χ² hypersurface forms an extended valley "
                 "that may connect to alternative equivalent minima across wider parameter ranges."
                 if not has_negative_curvature
                 else "Warning: Negative local curvature detected, indicating the fit point is near a saddle or ridge."
-            ),
+            )
+            has_multimodal = False
+
+        answers["multiple_minima"] = {
+            "saddle_point": has_negative_curvature,
+            "multimodal": has_multimodal,
+            "num_candidates": len(distinct_minima),
+            "explanation": multimodal_explanation,
         }
 
         # 5. Which parameter combinations are physically constrained?

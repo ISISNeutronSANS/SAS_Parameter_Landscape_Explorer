@@ -39,18 +39,14 @@ from ..io.export import export_to_hdf5, export_to_pdf
 # In-memory session store for active datasets and landscape calculations
 SESSION_CACHE: Dict[str, Any] = {}
 
-
-def find_example_data_files() -> List[Tuple[str, str]]:
-    """Locate built-in 1D SAS data files in sasmodels example directory."""
-    examples = []
-    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "sasmodels", "example"))
-    if os.path.exists(base_dir):
-        dat_files = glob.glob(os.path.join(base_dir, "09319*.dat"))
-        for f in sorted(dat_files):
-            examples.append((os.path.basename(f), f))
-    if not examples:
-        examples = [("093191_201.dat (ILL D22)", os.path.join(base_dir, "093191_201.dat"))]
-    return examples
+CURATED_MODELS = [
+    {"label": "Sphere (Homogeneous)", "value": "sphere"},
+    {"label": "Cylinder", "value": "cylinder"},
+    {"label": "Ellipsoid", "value": "ellipsoid"},
+    {"label": "Core-Shell Sphere", "value": "core_shell_sphere"},
+    {"label": "Barbell", "value": "barbell"},
+    {"label": "Capped Cylinder", "value": "capped_cylinder"},
+]
 
 
 def parse_uploaded_data(contents: str, filename: str):
@@ -77,6 +73,128 @@ def parse_uploaded_data(contents: str, filename: str):
     return data_obj
 
 
+def create_param_row(
+    p_name: str,
+    low_val: float,
+    high_val: float,
+    default_val: float = 1.0,
+    is_checked: bool = True,
+) -> html.Div:
+    """
+    Create a structured row for a parameter.
+    If checked: displays bounds [ min - max ].
+    If unticked (fixed): displays fixed: [ fixed_val ] textfield.
+    Preserves and restores previous bounds values in DOM when toggled.
+    """
+    bounds_display = "flex" if is_checked else "none"
+    fixed_display = "none" if is_checked else "flex"
+    text_color = "#0f172a" if is_checked else "#475569"
+
+    input_style = {
+        "width": "62px",
+        "fontSize": "11px",
+        "padding": "2px 4px",
+        "borderRadius": "4px",
+        "border": "1px solid #cbd5e1",
+        "backgroundColor": "#ffffff",
+        "color": "#0f172a",
+        "textAlign": "right",
+    }
+    fixed_input_style = {
+        "width": "68px",
+        "fontSize": "11px",
+        "padding": "2px 4px",
+        "borderRadius": "4px",
+        "border": "1px solid #94a3b8",
+        "backgroundColor": "#ffffff",
+        "color": "#0f172a",
+        "textAlign": "right",
+        "fontWeight": "600",
+    }
+
+    return html.Div(
+        id={"type": "param-row", "index": p_name},
+        style={
+            "display": "flex",
+            "alignItems": "center",
+            "justifyContent": "space-between",
+            "marginBottom": "4px",
+            "padding": "3px 4px",
+            "borderRadius": "4px",
+            "backgroundColor": "#fafafa" if is_checked else "#f1f5f9",
+            "border": "1px solid #f1f5f9" if is_checked else "1px solid #e2e8f0",
+        },
+        children=[
+            html.Div(
+                style={"display": "flex", "alignItems": "center", "gap": "4px", "flex": "1"},
+                children=[
+                    dcc.Checklist(
+                        id={"type": "param-check", "index": p_name},
+                        options=[{"label": f" {p_name}", "value": p_name}],
+                        value=[p_name] if is_checked else [],
+                        labelStyle={"fontSize": "12px", "color": text_color, "fontWeight": "600" if is_checked else "500", "cursor": "pointer"},
+                    ),
+                ],
+            ),
+            # Bounds Box: visible when ticked (free exploration)
+            html.Div(
+                id={"type": "param-bounds-box", "index": p_name},
+                style={"display": bounds_display, "alignItems": "center", "gap": "3px", "fontSize": "11px", "color": "#64748b"},
+                children=[
+                    html.Span("bounds [", style={"fontSize": "10px", "color": "#94a3b8"}),
+                    dcc.Input(
+                        id={"type": "param-min", "index": p_name},
+                        type="number",
+                        value=low_val,
+                        step="any",
+                        style=input_style,
+                    ),
+                    html.Span("-", style={"fontSize": "10px", "color": "#94a3b8"}),
+                    dcc.Input(
+                        id={"type": "param-max", "index": p_name},
+                        type="number",
+                        value=high_val,
+                        step="any",
+                        style=input_style,
+                    ),
+                    html.Span("]", style={"fontSize": "10px", "color": "#94a3b8"}),
+                ],
+            ),
+            # Fixed Value Box: visible when unticked (held constant)
+            html.Div(
+                id={"type": "param-fixed-box", "index": p_name},
+                style={"display": fixed_display, "alignItems": "center", "gap": "4px", "fontSize": "11px", "color": "#64748b"},
+                children=[
+                    html.Span("fixed:", style={"fontSize": "11px", "color": "#64748b", "fontWeight": "600"}),
+                    dcc.Input(
+                        id={"type": "param-fixed-val", "index": p_name},
+                        type="number",
+                        value=default_val,
+                        step="any",
+                        style=fixed_input_style,
+                    ),
+                ],
+            ),
+        ],
+    )
+
+
+def resolve_display_range(
+    choice: Optional[str],
+    custom_min: Optional[float] = None,
+    custom_max: Optional[float] = None,
+    default_choice: str = "narrow",
+) -> Tuple[float, float, str, str]:
+    """
+    Resolve (min_dchi2, max_dchi2, range_label, color_badge) for the selected display choice.
+    Filters relative delta chi2 = chi2 - chi2_min.
+    """
+    mode = choice or default_choice
+    if mode == "basin":
+        return 0.0, 100.0, "Large Basin (Δχ² < 100)", "#d97706"
+    return 0.0, 10.0, "Narrow Solution (Δχ² < 10)", "#2563eb"
+
+
 def create_app() -> dash.Dash:
     """Build and return configured Dash application."""
     app = dash.Dash(
@@ -84,10 +202,6 @@ def create_app() -> dash.Dash:
         title="SAS Landscape Explorer",
         suppress_callback_exceptions=True,
     )
-
-    example_files = find_example_data_files()
-    example_options = [{"label": f" {label}", "value": path} for label, path in example_files]
-    default_example = example_files[0][1] if example_files else ""
 
     app_layout = html.Div(
         style={
@@ -186,12 +300,7 @@ def create_app() -> dash.Dash:
                                     html.Label("SAS Model", style={"fontWeight": "600", "fontSize": "13px", "display": "block", "marginBottom": "6px"}),
                                     dcc.Dropdown(
                                         id="model-dropdown",
-                                        options=[
-                                            {"label": "Sphere", "value": "sphere"},
-                                            {"label": "Cylinder", "value": "cylinder"},
-                                            {"label": "Ellipsoid", "value": "ellipsoid"},
-                                            {"label": "Core-Shell Sphere", "value": "core_shell_sphere"},
-                                        ],
+                                        options=CURATED_MODELS,
                                         value="sphere",
                                         clearable=False,
                                         style={"fontSize": "13px"},
@@ -206,25 +315,10 @@ def create_app() -> dash.Dash:
                                         id="data-source-radio",
                                         options=[
                                             {"label": " Synthetic Benchmark", "value": "synthetic"},
-                                            {"label": " Example SAS Data File", "value": "example"},
-                                            {"label": " Upload Custom File (.dat, .txt)", "value": "upload"},
+                                            {"label": " Upload SAS Data File", "value": "upload"},
                                         ],
                                         value="synthetic",
                                         labelStyle={"display": "block", "fontSize": "13px", "marginBottom": "4px"},
-                                    ),
-                                    # Example Dropdown Container
-                                    html.Div(
-                                        id="example-container",
-                                        style={"display": "none", "marginTop": "8px"},
-                                        children=[
-                                            dcc.Dropdown(
-                                                id="example-data-dropdown",
-                                                options=example_options,
-                                                value=default_example,
-                                                clearable=False,
-                                                style={"fontSize": "12px"},
-                                            ),
-                                        ],
                                     ),
                                     # Upload Container
                                     html.Div(
@@ -269,72 +363,70 @@ def create_app() -> dash.Dash:
                                     html.Div(id="active-experiment-label", style={"color": "#0f172a", "fontWeight": "600", "marginTop": "2px"}),
                                 ],
                             ),
-                            # Parameters to Fit Checklist
+                            # Parameters to Fit with Inline Exploration Bounds
                             html.Div(
                                 children=[
                                     html.Div(
                                         style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "6px"},
                                         children=[
-                                            html.Label("Fitted Parameters (All 1D)", style={"fontWeight": "600", "fontSize": "13px"}),
+                                            html.Label("Parameters to Fit & Bounds", style={"fontWeight": "600", "fontSize": "13px"}),
                                             html.Div(
                                                 style={"display": "flex", "gap": "6px"},
                                                 children=[
                                                     html.Button("Select All", id="btn-select-all-params", style={"fontSize": "11px", "padding": "2px 6px", "cursor": "pointer", "borderRadius": "4px", "border": "1px solid #cbd5e1", "backgroundColor": "#f1f5f9"}),
-                                                    html.Button("Clear", id="btn-clear-all-params", style={"fontSize": "11px", "padding": "2px 6px", "cursor": "pointer", "borderRadius": "4px", "border": "1px solid #cbd5e1", "backgroundColor": "#f1f5f9"}),
+                                                    html.Button("Clear All", id="btn-clear-all-params", style={"fontSize": "11px", "padding": "2px 6px", "cursor": "pointer", "borderRadius": "4px", "border": "1px solid #cbd5e1", "backgroundColor": "#f1f5f9"}),
                                                 ],
                                             ),
                                         ],
                                     ),
+                                    html.Div(id="params-container", children=[]),
                                     dcc.Checklist(
                                         id="params-checklist",
                                         options=[],
                                         value=[],
-                                        labelStyle={"display": "block", "fontSize": "12px", "marginBottom": "3px"},
+                                        style={"display": "none"},
                                     ),
                                 ]
                             ),
-                            # Sampling Settings
+                            # Exploration & Display Choices
                             html.Div(
                                 children=[
-                                    html.Label("Landscape Exploration Settings", style={"fontWeight": "600", "fontSize": "13px", "display": "block", "marginBottom": "6px"}),
-                                    html.Label("Manifold Target Acceptance Ceiling:", style={"fontSize": "12px", "color": "#475569", "display": "block", "marginBottom": "3px"}),
-                                    dcc.Dropdown(
-                                        id="target-chi2-dropdown",
+                                    html.Label("Exploration & Display Choices", style={"fontWeight": "600", "fontSize": "13px", "display": "block", "marginBottom": "6px"}),
+
+                                    # Solution Display Choice: Narrow (Δχ² < 10) or Large Basin (Δχ² < 100)
+                                    html.Label("Solution Display Choice:", style={"fontSize": "12px", "color": "#1e293b", "fontWeight": "600", "display": "block", "marginBottom": "4px"}),
+                                    dcc.RadioItems(
+                                        id="solution-display-choice",
                                         options=[
-                                            {"label": " Near-Optimal (χ² ≤ 12.0)", "value": "12"},
-                                            {"label": " Broad Basin (χ² ≤ 100.0)", "value": "100"},
-                                            {"label": " Relative (χ² ≤ χ²_min + Δχ²)", "value": "delta"},
+                                            {"label": " Narrow Solution (Δχ² < 10)", "value": "narrow"},
+                                            {"label": " Large Basin (Δχ² < 100)", "value": "basin"},
                                         ],
-                                        value="12",
-                                        clearable=False,
-                                        style={"fontSize": "12px", "marginBottom": "8px"},
+                                        value="narrow",
+                                        labelStyle={"display": "block", "fontSize": "12px", "marginBottom": "4px", "cursor": "pointer"},
                                     ),
-                                    dcc.Checklist(
-                                        id="global-search-check",
-                                        options=[{"label": " Global Basin Search (Auto-find correct range)", "value": "global"}],
-                                        value=["global"],
-                                        labelStyle={"fontSize": "12px", "fontWeight": "500", "marginBottom": "8px", "color": "#1e3a8a", "display": "block"},
-                                    ),
+
                                     html.Div(
-                                        id="delta-chi2-container",
+                                        id="candidates-slider-container",
+                                        style={"marginTop": "8px", "marginBottom": "8px"},
                                         children=[
                                             html.Div(
-                                                style={"display": "flex", "justifyContent": "space-between", "fontSize": "12px", "marginBottom": "4px"},
+                                                style={"display": "flex", "justifyContent": "space-between", "fontSize": "11px", "color": "#475569", "marginBottom": "2px"},
                                                 children=[
-                                                    html.Span("Manifold Tolerance Δχ²:"),
-                                                    html.Span(id="delta-chi2-label", children="1.0"),
+                                                    html.Span("Candidate Local Minima:"),
+                                                    html.Span(id="candidates-slider-label", children="5"),
                                                 ],
                                             ),
                                             dcc.Slider(
-                                                id="delta-chi2-slider",
-                                                min=0.1,
-                                                max=20.0,
-                                                step=0.5,
-                                                value=1.0,
-                                                marks={0.1: "0.1", 5.0: "5", 12.0: "12", 20.0: "20"},
+                                                id="candidates-slider",
+                                                min=1,
+                                                max=10,
+                                                step=1,
+                                                value=5,
+                                                marks={1: "1", 3: "3", 5: "5", 10: "10"},
                                             ),
                                         ],
                                     ),
+
                                     html.Div(
                                         style={"display": "flex", "justifyContent": "space-between", "fontSize": "12px", "marginTop": "10px", "marginBottom": "4px"},
                                         children=[
@@ -425,22 +517,13 @@ def create_app() -> dash.Dash:
     # --- Callbacks ---
 
     @app.callback(
-        [Output("upload-container", "style"), Output("example-container", "style")],
+        Output("upload-container", "style"),
         Input("data-source-radio", "value"),
     )
     def toggle_data_source_visibility(source_type):
         if source_type == "upload":
-            return {"display": "block", "marginTop": "8px"}, {"display": "none"}
-        elif source_type == "example":
-            return {"display": "none"}, {"display": "block", "marginTop": "8px"}
-        return {"display": "none"}, {"display": "none"}
-
-    @app.callback(
-        Output("delta-chi2-label", "children"),
-        Input("delta-chi2-slider", "value"),
-    )
-    def update_delta_label(val):
-        return f"{val:.1f}"
+            return {"display": "block", "marginTop": "8px"}
+        return {"display": "none"}
 
     @app.callback(
         Output("samples-count-label", "children"),
@@ -450,7 +533,11 @@ def create_app() -> dash.Dash:
         return f"{val}"
 
     @app.callback(
-        [Output("params-checklist", "options"), Output("params-checklist", "value")],
+        [
+            Output("params-container", "children"),
+            Output("params-checklist", "options"),
+            Output("params-checklist", "value"),
+        ],
         [
             Input("model-dropdown", "value"),
             Input("btn-select-all-params", "n_clicks"),
@@ -460,7 +547,6 @@ def create_app() -> dash.Dash:
     )
     def update_parameters_for_model(model_name, n_select, n_clear, current_options):
         ev = ModelEvaluator(model_name)
-        # Consider all available 1D parameters as fitable
         candidates = ev.get_fitable_1d_parameters()
         options = [{"label": f" {p}", "value": p} for p in candidates]
 
@@ -469,11 +555,47 @@ def create_app() -> dash.Dash:
         except Exception:
             triggered = ""
 
-        if triggered.startswith("btn-clear-all"):
-            return options, []
+        is_cleared = triggered.startswith("btn-clear-all")
 
-        # By default (and on select all or model change): all available 1D parameters are selected
-        return options, candidates.copy()
+        rows = []
+        for p in candidates:
+            low, high = ev.get_suggested_bounds(p)
+            def_val = round(float(ev.default_params.get(p, 1.0)), 4)
+            rows.append(create_param_row(p, low, high, default_val=def_val, is_checked=(not is_cleared)))
+
+        active_vals = [] if is_cleared else candidates.copy()
+        return rows, options, active_vals
+
+    @app.callback(
+        [
+            Output({"type": "param-bounds-box", "index": dash.MATCH}, "style"),
+            Output({"type": "param-fixed-box", "index": dash.MATCH}, "style"),
+            Output({"type": "param-row", "index": dash.MATCH}, "style"),
+        ],
+        Input({"type": "param-check", "index": dash.MATCH}, "value"),
+    )
+    def toggle_param_mode(val):
+        is_checked = bool(val)
+        bounds_style = {"display": "flex", "alignItems": "center", "gap": "3px", "fontSize": "11px", "color": "#64748b"} if is_checked else {"display": "none"}
+        fixed_style = {"display": "none"} if is_checked else {"display": "flex", "alignItems": "center", "gap": "4px", "fontSize": "11px", "color": "#64748b"}
+        row_style = {
+            "display": "flex",
+            "alignItems": "center",
+            "justifyContent": "space-between",
+            "marginBottom": "4px",
+            "padding": "3px 4px",
+            "borderRadius": "4px",
+            "backgroundColor": "#fafafa" if is_checked else "#f1f5f9",
+            "border": "1px solid #f1f5f9" if is_checked else "1px solid #e2e8f0",
+        }
+        return bounds_style, fixed_style, row_style
+
+    @app.callback(
+        Output("candidates-slider-label", "children"),
+        Input("candidates-slider", "value"),
+    )
+    def update_candidates_slider_label(val):
+        return f"{val}"
 
     # Central Callback: Updates experiment when file loaded OR runs landscape fit
     @app.callback(
@@ -488,34 +610,42 @@ def create_app() -> dash.Dash:
         [
             Input("btn-run-analysis", "n_clicks"),
             Input("upload-data", "contents"),
-            Input("example-data-dropdown", "value"),
             Input("data-source-radio", "value"),
             Input("model-dropdown", "value"),
         ],
         [
             State("upload-data", "filename"),
-            State("params-checklist", "value"),
-            State("delta-chi2-slider", "value"),
+            State({"type": "param-check", "index": dash.ALL}, "value"),
+            State({"type": "param-min", "index": dash.ALL}, "value"),
+            State({"type": "param-max", "index": dash.ALL}, "value"),
+            State({"type": "param-fixed-val", "index": dash.ALL}, "value"),
+            State({"type": "param-check", "index": dash.ALL}, "id"),
             State("samples-slider", "value"),
-            State("target-chi2-dropdown", "value"),
-            State("global-search-check", "value"),
+            State("candidates-slider", "value"),
+            State("solution-display-choice", "value"),
             State("session-id", "data"),
+            State("params-checklist", "value"),
         ],
         prevent_initial_call=False,
     )
     def manage_experiment_and_fitting(
         n_clicks,
         upload_contents,
-        example_path,
         data_source,
         model_name,
-        upload_filename,
-        selected_params,
-        delta_chi2,
-        n_samples,
-        target_chi2_mode,
-        global_search_flags,
-        session_id,
+        upload_filename=None,
+        param_checks=None,
+        param_mins=None,
+        param_maxs=None,
+        param_fixeds=None,
+        param_ids=None,
+        n_samples=2500,
+        n_candidates=5,
+        solution_display_choice="narrow",
+        session_id="default_session",
+        fallback_params=None,
+        *args,
+        **kwargs,
     ):
         try:
             triggered_prop = callback_context.triggered[0]["prop_id"] if callback_context.triggered else ""
@@ -547,14 +677,6 @@ def create_app() -> dash.Dash:
                     session_id,
                 )
 
-        elif (triggered_prop.startswith("example-data") or data_source == "example") and example_path and os.path.exists(example_path):
-            try:
-                data_obj = prepare_sas_data(example_path)
-                data_label = os.path.basename(example_path)
-            except Exception as e:
-                data_obj = None
-                data_label = "Synthetic Benchmark"
-
         elif data_source == "synthetic":
             data_obj = None
             data_label = f"Synthetic {model_name.upper()} Benchmark"
@@ -564,9 +686,6 @@ def create_app() -> dash.Dash:
             if data_source == "upload" and active_data is not None:
                 data_obj = active_data
                 data_label = active_label
-            elif data_source == "example" and example_path and os.path.exists(example_path):
-                data_obj = prepare_sas_data(example_path)
-                data_label = os.path.basename(example_path)
             else:
                 data_obj = active_data if (data_source == "upload" and active_data is not None) else None
                 if data_obj is None:
@@ -576,40 +695,88 @@ def create_app() -> dash.Dash:
         ev = ModelEvaluator(model_name, data=data_obj)
         data_label_display = f"{data_label} ({len(ev.data.x)} pts)"
 
-        # Prepare parameters to fit (all available 1D parameters)
+        # Prepare parameters to fit, exploration bounds, and user-specified fixed parameter values
         fitable_1d = ev.get_fitable_1d_parameters()
-        fit_params = [p for p in selected_params if p in fitable_1d] if selected_params else fitable_1d.copy()
+        user_bounds = {}
+        user_fixed = {}
+        checked_params = []
+
+        if param_checks and isinstance(param_checks, list) and len(param_checks) > 0 and isinstance(param_checks[0], str):
+            checked_params = list(param_checks)
+        elif param_checks and param_ids:
+            for chk, pid, min_v, max_v, fix_v in zip(
+                param_checks,
+                param_ids,
+                param_mins or [],
+                param_maxs or [],
+                param_fixeds or [],
+            ):
+                p_name = pid["index"] if isinstance(pid, dict) else str(pid)
+                if chk and len(chk) > 0:
+                    checked_params.append(p_name)
+                    if min_v is not None and max_v is not None:
+                        try:
+                            f_min, f_max = float(min_v), float(max_v)
+                            if f_max > f_min:
+                                user_bounds[p_name] = (f_min, f_max)
+                        except (ValueError, TypeError):
+                            pass
+                else:
+                    if fix_v is not None:
+                        try:
+                            user_fixed[p_name] = float(fix_v)
+                        except (ValueError, TypeError):
+                            pass
+        elif fallback_params:
+            checked_params = list(fallback_params)
+
+        fit_params = [p for p in checked_params if p in fitable_1d] if checked_params else fitable_1d.copy()
         if not fit_params:
             fit_params = fitable_1d.copy()
 
-        sampler = LandscapeSampler(ev, fit_params=fit_params)
+        # Apply user fixed values to evaluator default parameters
+        if user_fixed:
+            ev.default_params.update(user_fixed)
+
+        sampler = LandscapeSampler(ev, fit_params=fit_params, bounds=user_bounds if user_bounds else None)
 
         # If user explicitly clicked Run Fit, run full sampling; otherwise run quick fit & sampling
-        is_deep_run = triggered_prop.startswith("btn-run-analysis") or (bool(n_clicks) and not triggered_prop.startswith("upload") and not triggered_prop.startswith("example") and not triggered_prop.startswith("data-source") and not triggered_prop.startswith("model"))
+        is_deep_run = triggered_prop.startswith("btn-run-analysis") or (bool(n_clicks) and not triggered_prop.startswith("upload") and not triggered_prop.startswith("data-source") and not triggered_prop.startswith("model"))
         sample_count = n_samples if is_deep_run else min(400, n_samples)
 
-        # Determine sampling target ceiling
-        target_ceiling = 12.0 if target_chi2_mode == "12" else (100.0 if target_chi2_mode == "100" else None)
-        max_ceiling = 100.0
+        # Determine sampling target ceiling based on display choice
+        if solution_display_choice == "basin":
+            target_ceiling = 100.0
+            max_ceiling = 100.0
+        else:
+            target_ceiling = 10.0
+            max_ceiling = 100.0
 
-        # Global basin search if requested on deep run to find correct range
-        initial_p = None
-        if is_deep_run and global_search_flags and "global" in global_search_flags:
-            _, _, global_best = sampler.global_basin_search(n_samples=min(1200, n_samples), target_chi2=100.0)
-            if global_best:
-                initial_p = global_best
-        elif cached and "fit_result" in cached and cached["fit_result"].model_name == model_name:
-            initial_p = cached["fit_result"].params.copy()
+        # Smart_SANS bounded exploration governed by candidate slider (> 0)
+        cand_count = int(n_candidates if n_candidates is not None else 5)
 
-        fit_res = sampler.fit(initial_params=initial_p)
-        samples, chi2s = sampler.sample_manifold(
-            fit_res,
-            target_chi2=target_ceiling,
-            max_chi2=max_ceiling,
-            delta_chi2=delta_chi2,
-            n_samples=sample_count,
-        )
-        ridge_info = sampler.trace_ridge_valley(fit_res, delta_chi2=delta_chi2)
+        if is_deep_run and cand_count > 0:
+            fit_res = sampler.explore_and_fit(
+                n_samples=min(1500, n_samples),
+                n_candidates=cand_count,
+                target_chi2=100.0,
+                delta_chi2=10.0,
+                n_manifold_samples=sample_count,
+            )
+            samples = fit_res.manifold_samples
+            chi2s = fit_res.manifold_chi2
+            ridge_info = sampler.trace_ridge_valley(fit_res, delta_chi2=10.0)
+        else:
+            initial_p = cached.get("fit_result").params.copy() if (cached and "fit_result" in cached and cached["fit_result"].model_name == model_name) else None
+            fit_res = sampler.fit(initial_params=initial_p)
+            samples, chi2s = sampler.sample_manifold(
+                fit_res,
+                target_chi2=target_ceiling,
+                max_chi2=max_ceiling,
+                delta_chi2=10.0,
+                n_samples=sample_count,
+            )
+            ridge_info = sampler.trace_ridge_valley(fit_res, delta_chi2=10.0)
 
         # Synchronize evaluator default parameters with updated best fit
         ev.default_params.update(fit_res.params)
@@ -617,6 +784,12 @@ def create_app() -> dash.Dash:
         # FFSAS Identifiability Metrics & UMAP Embeddings
         metric = LandscapeMetric(fit_res)
         embs = compute_manifold_embeddings(samples, method="UMAP")
+
+        fit_res.selected_display_mode = solution_display_choice or "narrow"
+        fit_res.selected_range = (
+            (0.0, 10.0) if fit_res.selected_display_mode == "narrow"
+            else (0.0, 100.0)
+        )
 
         # Cache in memory
         SESSION_CACHE[session_id] = {
@@ -629,7 +802,7 @@ def create_app() -> dash.Dash:
             "embeddings": embs,
             "samples": samples,
             "chi2s": chi2s,
-            "delta_chi2": delta_chi2,
+            "delta_chi2": 10.0,
             "ridge_info": ridge_info,
         }
 
@@ -643,7 +816,7 @@ def create_app() -> dash.Dash:
         }
 
         status_msg = (
-            f"🚀 Best Fit: χ²_min = {fit_res.chi2_min:.4f} | {fit_res.n_under_12} pts with χ² ≤ 12 | {fit_res.n_under_100} pts with χ² ≤ 100"
+            f"🚀 Best Fit: χ²_min = {fit_res.chi2_min:.4f} | {fit_res.n_under_10} pts with Δχ² ≤ 10 | {fit_res.n_under_100} pts with Δχ² ≤ 100"
             if is_deep_run
             else f"✅ Experiment updated to: {data_label} ({len(ev.data.x)} pts). Best fit χ² = {fit_res.chi2_min:.4f}"
         )
@@ -664,10 +837,21 @@ def create_app() -> dash.Dash:
             Input("main-tabs", "value"),
             Input("status-output", "children"),
             Input("selected-candidate-store", "data"),
+            Input("solution-display-choice", "value"),
         ],
         State("session-id", "data"),
     )
-    def render_tab_content(tab_name, status_str, selected_candidate, session_id):
+    def render_tab_content(
+        tab_name,
+        status_str,
+        selected_candidate,
+        solution_display_choice="narrow",
+        custom_chi2_min=None,
+        custom_chi2_max=None,
+        session_id="default_session",
+        *args,
+        **kwargs,
+    ):
         if session_id not in SESSION_CACHE:
             return html.Div("Loading experiment and models...", style={"color": "#64748b", "padding": "20px"})
 
@@ -681,6 +865,17 @@ def create_app() -> dash.Dash:
         embs = data["embeddings"]
         delta_chi2 = data["delta_chi2"]
         ridge_info = data.get("ridge_info", {})
+
+        # Determine active display range (relative delta chi2)
+        disp_choice = solution_display_choice or data.get("solution_display_choice", "narrow")
+        min_c, max_c, range_label, color_badge = resolve_display_range(disp_choice)
+
+        dchi2s = chi2s - fit_res.chi2_min
+        filter_mask = (dchi2s >= min_c) & (dchi2s <= max_c)
+        n_selected_pts = int(np.sum(filter_mask))
+        disp_samples = samples[filter_mask] if np.any(filter_mask) else samples
+        disp_chi2s = chi2s[filter_mask] if np.any(filter_mask) else chi2s
+        disp_embs = embs[filter_mask] if (embs is not None and np.any(filter_mask)) else embs
 
         # TAB 1: DATA & FIT
         if tab_name == "tab-data":
@@ -727,11 +922,12 @@ def create_app() -> dash.Dash:
                         ]
                     ),
                     html.Div(
-                        style={"display": "flex", "alignItems": "center", "gap": "10px"},
+                        style={"display": "flex", "alignItems": "center", "gap": "10px", "flexWrap": "wrap"},
                         children=[
                             html.Span(f"Reduced χ² = {fit_res.chi2_min:.4f}", style={"backgroundColor": "#dcfce7", "color": "#15803d", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "700"}),
-                            html.Span(f"{fit_res.n_under_12} pts with χ² ≤ 12", style={"backgroundColor": "#eff6ff", "color": "#1d4ed8", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "600"}),
-                            html.Span(f"{fit_res.n_under_100} pts with χ² ≤ 100", style={"backgroundColor": "#fefce8", "color": "#a16207", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "600"}),
+                            html.Span(f"{fit_res.n_under_10} pts with Δχ² ≤ 10", style={"backgroundColor": "#eff6ff", "color": "#1d4ed8", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "600"}),
+                            html.Span(f"{fit_res.n_under_100} pts with Δχ² ≤ 100", style={"backgroundColor": "#fefce8", "color": "#a16207", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "600"}),
+                            html.Span(f"Active Display: {range_label} ({n_selected_pts} pts)", style={"backgroundColor": "#f3e8ff", "color": color_badge, "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "700"}),
                         ],
                     ),
                 ],
@@ -741,15 +937,23 @@ def create_app() -> dash.Dash:
             best_fit_rows = []
             param_ranges = ridge_info.get("param_ranges", {})
             for p in fit_res.param_names:
+                idx = fit_res.param_names.index(p)
                 val = fit_res.params[p]
                 err = fit_res.std_errors.get(p, 0.0)
                 rng = param_ranges.get(p, {})
-                p_min_12 = rng.get("min_12", rng.get("min", val - err))
-                p_max_12 = rng.get("max_12", rng.get("max", val + err))
+                p_min_10 = rng.get("min_10", rng.get("min_12", rng.get("min", val - err)))
+                p_max_10 = rng.get("max_10", rng.get("max_12", rng.get("max", val + err)))
                 p_min_100 = rng.get("min_100", val - 2.0 * max(err, 1e-4))
                 p_max_100 = rng.get("max_100", val + 2.0 * max(err, 1e-4))
                 sens = metric.sensitivity_scores.get(p, 0.0)
                 status_cls = metric.classifications.get(p, "Fitted")
+
+                if np.any(filter_mask):
+                    p_min_sel = float(np.min(disp_samples[:, idx]))
+                    p_max_sel = float(np.max(disp_samples[:, idx]))
+                    sel_span_str = f"[{p_min_sel:.4g} - {p_max_sel:.4g}]"
+                else:
+                    sel_span_str = f"[{val:.4g}]"
 
                 best_fit_rows.append(
                     html.Tr(
@@ -757,8 +961,9 @@ def create_app() -> dash.Dash:
                             html.Td(p, style={"padding": "8px 12px", "fontWeight": "600", "fontSize": "13px", "color": "#0f172a"}),
                             html.Td(f"{val:.4g}", style={"padding": "8px 12px", "color": "#0f172a", "fontWeight": "700", "fontSize": "13px"}),
                             html.Td(f"± {err:.3g}", style={"padding": "8px 12px", "color": "#64748b", "fontSize": "12px"}),
-                            html.Td(f"[{p_min_12:.4g} - {p_max_12:.4g}]", style={"padding": "8px 12px", "color": "#2563eb", "fontWeight": "500", "fontSize": "12px"}),
+                            html.Td(f"[{p_min_10:.4g} - {p_max_10:.4g}]", style={"padding": "8px 12px", "color": "#2563eb", "fontWeight": "500", "fontSize": "12px"}),
                             html.Td(f"[{p_min_100:.4g} - {p_max_100:.4g}]", style={"padding": "8px 12px", "color": "#d97706", "fontSize": "12px"}),
+                            html.Td(sel_span_str, style={"padding": "8px 12px", "color": color_badge, "fontWeight": "600", "fontSize": "12px"}),
                             html.Td(f"{sens:.2f}", style={"padding": "8px 12px", "fontSize": "12px"}),
                             html.Td(
                                 html.Span(
@@ -788,6 +993,7 @@ def create_app() -> dash.Dash:
                             html.Td(p, style={"padding": "8px 12px", "fontWeight": "600", "fontSize": "13px", "color": "#475569"}),
                             html.Td(f"{val:.4g}", style={"padding": "8px 12px", "color": "#475569", "fontWeight": "600", "fontSize": "13px"}),
                             html.Td("Fixed", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px", "fontStyle": "italic"}),
+                            html.Td(f"Fixed at {val:.4g}", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
                             html.Td(f"Fixed at {val:.4g}", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
                             html.Td(f"Fixed at {val:.4g}", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
                             html.Td("—", style={"padding": "8px 12px", "color": "#94a3b8", "fontSize": "12px"}),
@@ -831,7 +1037,7 @@ def create_app() -> dash.Dash:
                                     html.Span(f"χ² = {fit_res.chi2_min:.4f}", style={"backgroundColor": "#dcfce7", "color": "#15803d", "padding": "3px 8px", "borderRadius": "4px", "fontWeight": "700", "fontSize": "13px"}),
                                 ],
                             ),
-                            html.Span(f"Found {fit_res.n_under_12} pts with χ² ≤ 12 | {fit_res.n_under_100} pts with χ² ≤ 100", style={"fontSize": "12px", "color": "#059669", "fontWeight": "600"}),
+                            html.Span(f"Found {fit_res.n_under_10} pts with Δχ² ≤ 10 | {fit_res.n_under_100} pts with Δχ² ≤ 100", style={"fontSize": "12px", "color": "#059669", "fontWeight": "600"}),
                         ],
                     ),
                     html.Table(
@@ -842,8 +1048,9 @@ def create_app() -> dash.Dash:
                                         html.Th("Parameter", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Best Fit Value", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Error (1σ)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
-                                        html.Th("Near-Optimal Valley (χ² ≤ 12)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#2563eb", "borderBottom": "2px solid #e2e8f0"}),
-                                        html.Th("Plausible Basin (χ² ≤ 100)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#d97706", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Near-Optimal (Δχ² ≤ 10)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#2563eb", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th("Plausible Basin (Δχ² ≤ 100)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#d97706", "borderBottom": "2px solid #e2e8f0"}),
+                                        html.Th(f"Active Choice: {range_label}", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": color_badge, "fontWeight": "700", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Sensitivity S(p)", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
                                         html.Th("Status", style={"padding": "8px 12px", "textAlign": "left", "fontSize": "12px", "color": "#475569", "borderBottom": "2px solid #e2e8f0"}),
                                     ]
@@ -856,23 +1063,70 @@ def create_app() -> dash.Dash:
                 ],
             )
 
+            # Candidate Local Minima Inspection Card
+            candidate_card = None
+            if getattr(fit_res, "candidate_minima", None):
+                c_opts = []
+                for c in fit_res.candidate_minima:
+                    cid = c["candidate_id"]
+                    c_chi = c.get("chi2_refined", c.get("chi2", 0.0))
+                    is_g = c.get("is_global", False)
+                    p_brief = ", ".join([f"{k}={v:.3g}" for k, v in list(c["params"].items())[:3]])
+                    status_lbl = "Global Best Fit" if is_g else "Local Min"
+                    c_opts.append({
+                        "label": f"Candidate #{cid} ({status_lbl}): χ² = {c_chi:.3f} [{p_brief}]",
+                        "value": f"cand_{cid}",
+                    })
+
+                valid_vals = [opt["value"] for opt in c_opts]
+                active_cand_val = (
+                    f"cand_{selected_candidate['index']}"
+                    if (selected_candidate and f"cand_{selected_candidate.get('index')}" in valid_vals)
+                    else (valid_vals[0] if valid_vals else "none")
+                )
+
+                candidate_card = html.Div(
+                    style={
+                        "backgroundColor": "#f8fafc",
+                        "border": "1px solid #cbd5e1",
+                        "borderRadius": "8px",
+                        "padding": "12px 16px",
+                        "marginTop": "14px",
+                    },
+                    children=[
+                        html.Div(
+                            style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "6px"},
+                            children=[
+                                html.Span("🔍 Discovered Candidate Local Minima (Smart_SANS Bounded Exploration):", style={"fontWeight": "600", "fontSize": "13px", "color": "#1e293b"}),
+                                html.Span(f"{len(fit_res.candidate_minima)} Candidate{'s' if len(fit_res.candidate_minima) != 1 else ''} Found", style={"fontSize": "11px", "color": "#2563eb", "fontWeight": "600"}),
+                            ],
+                        ),
+                        dcc.Dropdown(
+                            id="candidate-minima-dropdown",
+                            options=c_opts,
+                            value=active_cand_val,
+                            clearable=False,
+                            style={"fontSize": "12px"},
+                        ),
+                        html.Div(id="candidate-details-text", style={"fontSize": "11px", "color": "#475569", "marginTop": "4px"}),
+                    ],
+                )
+
             candidate_info = html.Div(
                 style={"marginTop": "14px", "padding": "12px", "backgroundColor": "#fffbeb", "border": "1px solid #fde68a", "borderRadius": "6px", "fontSize": "13px"},
                 children=[
-                    html.B("Candidate from Manifold: "),
-                    html.Span(f"χ² = {selected_candidate['chi2']:.3f} | " if selected_candidate else "None selected. Click any point in the Solution Cloud tab to overlay here!"),
+                    html.B("Selected Local Minimum / Cloud Point: "),
+                    html.Span(f"Candidate #{selected_candidate['index']} (χ² = {selected_candidate['chi2']:.3f}) | " if selected_candidate else "Showing Global Best Fit. Select an alternative local minimum above or click any point in the Solution Cloud tab to overlay here!"),
                     html.Span(", ".join([f"{k}={v:.3g}" for k, v in selected_candidate["params"].items()]) if selected_candidate else ""),
                 ],
             )
 
-            return html.Div(
-                children=[
-                    experiment_banner,
-                    dcc.Graph(figure=fig_data, config={"displayModeBar": True}),
-                    best_fit_card,
-                    candidate_info,
-                ]
-            )
+            tab1_elements = [experiment_banner, dcc.Graph(figure=fig_data, config={"displayModeBar": True})]
+            if candidate_card:
+                tab1_elements.append(candidate_card)
+            tab1_elements.extend([best_fit_card, candidate_info])
+
+            return html.Div(children=tab1_elements)
 
         # TAB 2: LANDSCAPE (2D CONTOURS)
         elif tab_name == "tab-landscape":
@@ -882,6 +1136,13 @@ def create_app() -> dash.Dash:
 
             return html.Div(
                 children=[
+                    html.Div(
+                        style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "12px"},
+                        children=[
+                            html.Span(f"Active Display: {range_label} ({n_selected_pts} Points in Δχ² range [{min_c:.1f}, {max_c:.1f}])", style={"fontWeight": "600", "fontSize": "13px", "color": color_badge}),
+                            html.Span(f"Model: {fit_res.model_name.upper()} | Best Fit χ² = {fit_res.chi2_min:.4f}", style={"fontSize": "12px", "color": "#64748b"}),
+                        ],
+                    ),
                     html.Div(
                         style={"display": "flex", "gap": "20px", "marginBottom": "14px"},
                         children=[
@@ -966,14 +1227,24 @@ def create_app() -> dash.Dash:
 
         # TAB 4: MANIFOLD / SOLUTION CLOUD
         elif tab_name == "tab-manifold":
-            fig_cloud = plot_solution_cloud(embs, chi2s, samples, fit_res.param_names, method="UMAP")
+            fig_cloud = plot_solution_cloud(
+                disp_embs,
+                disp_chi2s,
+                disp_samples,
+                fit_res.param_names,
+                method="UMAP",
+                display_title=f"Interactive Solution Cloud: {range_label} ({n_selected_pts} Points)",
+                candidate_minima=getattr(fit_res, "candidate_minima", None),
+            )
 
             return html.Div(
                 children=[
-                    html.P(
-                        "Interactive Solution Cloud: Each point represents an equivalent solution candidate within the best-fit manifold (χ² ≤ χ²_min + Δχ²). "
-                        "Click any point to inspect its exact parameters and overlay its model curve on the Data tab.",
-                        style={"fontSize": "13px", "color": "#475569", "marginBottom": "12px"},
+                    html.Div(
+                        style={"display": "flex", "justifyContent": "space-between", "alignItems": "center", "marginBottom": "10px"},
+                        children=[
+                            html.Span(f"Displaying {n_selected_pts} / {len(samples)} solutions matching {range_label}", style={"fontWeight": "600", "fontSize": "13px", "color": color_badge}),
+                            html.Span("Click any point to inspect exact parameters and overlay its model curve on the Data tab", style={"fontSize": "12px", "color": "#64748b"}),
+                        ],
                     ),
                     dcc.Graph(id="solution-cloud-graph", figure=fig_cloud, config={"displayModeBar": True}),
                     html.Div(id="cloud-click-details", style={"marginTop": "14px"}),
@@ -983,10 +1254,23 @@ def create_app() -> dash.Dash:
     # Callback for 2D contour slice and ridge tracker
     @app.callback(
         [Output("contour-graph", "figure"), Output("ridge-graph", "figure")],
-        [Input("landscape-param-x", "value"), Input("landscape-param-y", "value")],
+        [
+            Input("landscape-param-x", "value"),
+            Input("landscape-param-y", "value"),
+            Input("solution-display-choice", "value"),
+        ],
         State("session-id", "data"),
     )
-    def update_landscape_graphs(param_x, param_y, session_id):
+    def update_landscape_graphs(
+        param_x,
+        param_y,
+        solution_display_choice="narrow",
+        custom_chi2_min=None,
+        custom_chi2_max=None,
+        session_id="default_session",
+        *args,
+        **kwargs,
+    ):
         if session_id not in SESSION_CACHE or not param_x or not param_y:
             return go.Figure(), go.Figure()
 
@@ -1006,11 +1290,60 @@ def create_app() -> dash.Dash:
         x_range = (max(best_x - span_x, 1e-4), best_x + span_x)
         y_range = (max(best_y - span_y, 1e-4), best_y + span_y)
 
+        # Filter points by active display choice (relative delta chi2)
+        choice = solution_display_choice or data.get("solution_display_choice", "narrow")
+        min_c, max_c, range_label, _ = resolve_display_range(choice)
+
+        dchi2s = chi2s - fit_res.chi2_min
+        mask = (dchi2s >= min_c) & (dchi2s <= max_c)
+        r_samples = samples[mask] if np.any(mask) else samples
+        r_chi2s = chi2s[mask] if np.any(mask) else chi2s
+
         xx, yy, zz = sampler.sample_grid_2d(param_x, param_y, x_range, y_range, grid_res=35)
         fig_contour = plot_chi2_contour(xx, yy, zz, param_x, param_y, best_x, best_y, fit_res.chi2_min, delta_chi2=delta_chi2)
-        fig_ridge = plot_ridge_valley(samples, fit_res.param_names, param_x, param_y, fit_res.params, chi2s, delta_chi2=delta_chi2)
+        fig_ridge = plot_ridge_valley(
+            r_samples,
+            fit_res.param_names,
+            param_x,
+            param_y,
+            fit_res.params,
+            r_chi2s,
+            delta_chi2=delta_chi2,
+            candidate_minima=getattr(fit_res, "candidate_minima", None),
+            display_title=f"Manifold Tracker: {param_x} vs {param_y} ({range_label})",
+        )
 
         return fig_contour, fig_ridge
+
+    # Callback for candidate local minima selection dropdown
+    @app.callback(
+        [Output("selected-candidate-store", "data", allow_duplicate=True), Output("candidate-details-text", "children")],
+        Input("candidate-minima-dropdown", "value"),
+        State("session-id", "data"),
+        prevent_initial_call=True,
+    )
+    def on_candidate_minima_selected(cand_val, session_id):
+        if not cand_val or cand_val == "none" or session_id not in SESSION_CACHE:
+            return None, ""
+        data = SESSION_CACHE[session_id]
+        fit_res = data.get("fit_result")
+        if not fit_res or not getattr(fit_res, "candidate_minima", None):
+            return None, ""
+        for c in fit_res.candidate_minima:
+            if f"cand_{c['candidate_id']}" == cand_val:
+                p_text = " | ".join([f"{k} = {v:.4g}" for k, v in list(c["params"].items())[:4]])
+                chi2_val = float(c.get("chi2_refined", c.get("chi2", 0.0)))
+                if c.get("is_global", False):
+                    return None, f"Candidate #{c['candidate_id']} (Global Best Fit, χ² = {chi2_val:.3f}): {p_text}"
+                return (
+                    {
+                        "index": c["candidate_id"],
+                        "chi2": chi2_val,
+                        "params": c["params"],
+                    },
+                    f"Selected Candidate #{c['candidate_id']} (Local Min, χ² = {chi2_val:.3f}): {p_text}",
+                )
+        return None, ""
 
     # Callback for clicking points in the Solution Cloud
     @app.callback(
