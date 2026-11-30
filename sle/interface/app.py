@@ -73,22 +73,45 @@ def parse_uploaded_data(contents: str, filename: str):
     return data_obj
 
 
-def create_param_row(p_name: str, low_val: float, high_val: float, is_checked: bool = True) -> html.Div:
-    """Create a structured row for a parameter with checkbox and exploration bound inputs."""
-    disabled = not is_checked
-    bg_color = "#ffffff" if is_checked else "#f1f5f9"
-    text_color = "#0f172a" if is_checked else "#94a3b8"
-    border_color = "#cbd5e1" if is_checked else "#e2e8f0"
+def create_param_row(
+    p_name: str,
+    low_val: float,
+    high_val: float,
+    default_val: float = 1.0,
+    is_checked: bool = True,
+) -> html.Div:
+    """
+    Create a structured row for a parameter.
+    If checked: displays bounds [ min - max ].
+    If unticked (fixed): displays fixed: [ fixed_val ] textfield.
+    Preserves and restores previous bounds values in DOM when toggled.
+    """
+    bounds_display = "flex" if is_checked else "none"
+    fixed_display = "none" if is_checked else "flex"
+    text_color = "#0f172a" if is_checked else "#475569"
+
     input_style = {
         "width": "62px",
         "fontSize": "11px",
         "padding": "2px 4px",
         "borderRadius": "4px",
-        "border": f"1px solid {border_color}",
-        "backgroundColor": bg_color,
-        "color": text_color,
+        "border": "1px solid #cbd5e1",
+        "backgroundColor": "#ffffff",
+        "color": "#0f172a",
         "textAlign": "right",
     }
+    fixed_input_style = {
+        "width": "68px",
+        "fontSize": "11px",
+        "padding": "2px 4px",
+        "borderRadius": "4px",
+        "border": "1px solid #94a3b8",
+        "backgroundColor": "#ffffff",
+        "color": "#0f172a",
+        "textAlign": "right",
+        "fontWeight": "600",
+    }
+
     return html.Div(
         id={"type": "param-row", "index": p_name},
         style={
@@ -98,8 +121,8 @@ def create_param_row(p_name: str, low_val: float, high_val: float, is_checked: b
             "marginBottom": "4px",
             "padding": "3px 4px",
             "borderRadius": "4px",
-            "backgroundColor": "#fafafa" if is_checked else "#f8fafc",
-            "border": "1px solid #f1f5f9",
+            "backgroundColor": "#fafafa" if is_checked else "#f1f5f9",
+            "border": "1px solid #f1f5f9" if is_checked else "1px solid #e2e8f0",
         },
         children=[
             html.Div(
@@ -109,12 +132,14 @@ def create_param_row(p_name: str, low_val: float, high_val: float, is_checked: b
                         id={"type": "param-check", "index": p_name},
                         options=[{"label": f" {p_name}", "value": p_name}],
                         value=[p_name] if is_checked else [],
-                        labelStyle={"fontSize": "12px", "color": text_color, "fontWeight": "500" if is_checked else "400", "cursor": "pointer"},
+                        labelStyle={"fontSize": "12px", "color": text_color, "fontWeight": "600" if is_checked else "500", "cursor": "pointer"},
                     ),
                 ],
             ),
+            # Bounds Box: visible when ticked (free exploration)
             html.Div(
-                style={"display": "flex", "alignItems": "center", "gap": "3px", "fontSize": "11px", "color": "#64748b"},
+                id={"type": "param-bounds-box", "index": p_name},
+                style={"display": bounds_display, "alignItems": "center", "gap": "3px", "fontSize": "11px", "color": "#64748b"},
                 children=[
                     html.Span("bounds [", style={"fontSize": "10px", "color": "#94a3b8"}),
                     dcc.Input(
@@ -122,7 +147,6 @@ def create_param_row(p_name: str, low_val: float, high_val: float, is_checked: b
                         type="number",
                         value=low_val,
                         step="any",
-                        disabled=disabled,
                         style=input_style,
                     ),
                     html.Span("-", style={"fontSize": "10px", "color": "#94a3b8"}),
@@ -131,10 +155,24 @@ def create_param_row(p_name: str, low_val: float, high_val: float, is_checked: b
                         type="number",
                         value=high_val,
                         step="any",
-                        disabled=disabled,
                         style=input_style,
                     ),
                     html.Span("]", style={"fontSize": "10px", "color": "#94a3b8"}),
+                ],
+            ),
+            # Fixed Value Box: visible when unticked (held constant)
+            html.Div(
+                id={"type": "param-fixed-box", "index": p_name},
+                style={"display": fixed_display, "alignItems": "center", "gap": "4px", "fontSize": "11px", "color": "#64748b"},
+                children=[
+                    html.Span("fixed:", style={"fontSize": "11px", "color": "#64748b", "fontWeight": "600"}),
+                    dcc.Input(
+                        id={"type": "param-fixed-val", "index": p_name},
+                        type="number",
+                        value=default_val,
+                        step="any",
+                        style=fixed_input_style,
+                    ),
                 ],
             ),
         ],
@@ -522,37 +560,35 @@ def create_app() -> dash.Dash:
         rows = []
         for p in candidates:
             low, high = ev.get_suggested_bounds(p)
-            rows.append(create_param_row(p, low, high, is_checked=(not is_cleared)))
+            def_val = round(float(ev.default_params.get(p, 1.0)), 4)
+            rows.append(create_param_row(p, low, high, default_val=def_val, is_checked=(not is_cleared)))
 
         active_vals = [] if is_cleared else candidates.copy()
         return rows, options, active_vals
 
     @app.callback(
         [
-            Output({"type": "param-min", "index": dash.MATCH}, "disabled"),
-            Output({"type": "param-min", "index": dash.MATCH}, "style"),
-            Output({"type": "param-max", "index": dash.MATCH}, "disabled"),
-            Output({"type": "param-max", "index": dash.MATCH}, "style"),
+            Output({"type": "param-bounds-box", "index": dash.MATCH}, "style"),
+            Output({"type": "param-fixed-box", "index": dash.MATCH}, "style"),
+            Output({"type": "param-row", "index": dash.MATCH}, "style"),
         ],
         Input({"type": "param-check", "index": dash.MATCH}, "value"),
     )
-    def toggle_param_bounds_disabled(val):
+    def toggle_param_mode(val):
         is_checked = bool(val)
-        disabled = not is_checked
-        bg_color = "#ffffff" if is_checked else "#f1f5f9"
-        text_color = "#0f172a" if is_checked else "#94a3b8"
-        border_color = "#cbd5e1" if is_checked else "#e2e8f0"
-        style = {
-            "width": "62px",
-            "fontSize": "11px",
-            "padding": "2px 4px",
+        bounds_style = {"display": "flex", "alignItems": "center", "gap": "3px", "fontSize": "11px", "color": "#64748b"} if is_checked else {"display": "none"}
+        fixed_style = {"display": "none"} if is_checked else {"display": "flex", "alignItems": "center", "gap": "4px", "fontSize": "11px", "color": "#64748b"}
+        row_style = {
+            "display": "flex",
+            "alignItems": "center",
+            "justifyContent": "space-between",
+            "marginBottom": "4px",
+            "padding": "3px 4px",
             "borderRadius": "4px",
-            "border": f"1px solid {border_color}",
-            "backgroundColor": bg_color,
-            "color": text_color,
-            "textAlign": "right",
+            "backgroundColor": "#fafafa" if is_checked else "#f1f5f9",
+            "border": "1px solid #f1f5f9" if is_checked else "1px solid #e2e8f0",
         }
-        return disabled, style, disabled, style
+        return bounds_style, fixed_style, row_style
 
     @app.callback(
         Output("candidates-slider-label", "children"),
@@ -582,6 +618,7 @@ def create_app() -> dash.Dash:
             State({"type": "param-check", "index": dash.ALL}, "value"),
             State({"type": "param-min", "index": dash.ALL}, "value"),
             State({"type": "param-max", "index": dash.ALL}, "value"),
+            State({"type": "param-fixed-val", "index": dash.ALL}, "value"),
             State({"type": "param-check", "index": dash.ALL}, "id"),
             State("samples-slider", "value"),
             State("candidates-slider", "value"),
@@ -600,6 +637,7 @@ def create_app() -> dash.Dash:
         param_checks=None,
         param_mins=None,
         param_maxs=None,
+        param_fixeds=None,
         param_ids=None,
         n_samples=2500,
         n_candidates=5,
@@ -657,15 +695,22 @@ def create_app() -> dash.Dash:
         ev = ModelEvaluator(model_name, data=data_obj)
         data_label_display = f"{data_label} ({len(ev.data.x)} pts)"
 
-        # Prepare parameters to fit and user-defined exploration bounds
+        # Prepare parameters to fit, exploration bounds, and user-specified fixed parameter values
         fitable_1d = ev.get_fitable_1d_parameters()
         user_bounds = {}
+        user_fixed = {}
         checked_params = []
 
         if param_checks and isinstance(param_checks, list) and len(param_checks) > 0 and isinstance(param_checks[0], str):
             checked_params = list(param_checks)
         elif param_checks and param_ids:
-            for chk, pid, min_v, max_v in zip(param_checks, param_ids, param_mins or [], param_maxs or []):
+            for chk, pid, min_v, max_v, fix_v in zip(
+                param_checks,
+                param_ids,
+                param_mins or [],
+                param_maxs or [],
+                param_fixeds or [],
+            ):
                 p_name = pid["index"] if isinstance(pid, dict) else str(pid)
                 if chk and len(chk) > 0:
                     checked_params.append(p_name)
@@ -676,12 +721,22 @@ def create_app() -> dash.Dash:
                                 user_bounds[p_name] = (f_min, f_max)
                         except (ValueError, TypeError):
                             pass
+                else:
+                    if fix_v is not None:
+                        try:
+                            user_fixed[p_name] = float(fix_v)
+                        except (ValueError, TypeError):
+                            pass
         elif fallback_params:
             checked_params = list(fallback_params)
 
         fit_params = [p for p in checked_params if p in fitable_1d] if checked_params else fitable_1d.copy()
         if not fit_params:
             fit_params = fitable_1d.copy()
+
+        # Apply user fixed values to evaluator default parameters
+        if user_fixed:
+            ev.default_params.update(user_fixed)
 
         sampler = LandscapeSampler(ev, fit_params=fit_params, bounds=user_bounds if user_bounds else None)
 

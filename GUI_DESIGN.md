@@ -26,7 +26,7 @@ The SLE GUI is designed as a modern, responsive single-page web application buil
 │ 3. Parameters to Fit         │ │  TAB CONTENT:                                                 │ │
 │    [Select All] [Clear All]  │ │  - 1D Scattering Curves + Weighted Residuals                  │ │
 │  [✓] radius  bounds [1 1000] │ │  - Discovered Candidate Local Minima Selector                 │ │
-│   [✓] scale   bounds [1 1000]│ │  - Model Parameter Uncertainty & Active Range Table           │ │
+│  [ ] scale   fixed: [ 1.0 ]  │ │  - Model Parameter Uncertainty & Active Range Table           │ │
 │                              │ │  - 2D Contour Maps & Ridge/Valley Trackers                    │ │
 │                              │ │  - Correlation Heatmap & Sloppy Eigenmode Viewer              │ │
 │ 4. Exploration & Display     │ │  - 6 Core Scientific Identifiability Answers                  │ │
@@ -86,12 +86,14 @@ Houses interactive settings inside a scrollable card container (`#f8fafc` backgr
 
 #### C. Model Parameters to Fit
 - **Action Buttons**:
-  - `btn-select-all-params`: Checks all free parameters for fitting and enables bound text fields.
-  - `btn-clear-all-params`: Clears all checkboxes and disables bound inputs to let users fit specific parameters.
-- **Checklist (`params-checklist`) & Bounds**:
+  - `btn-select-all-params`: Checks all free parameters for fitting and displays their bounds text fields.
+  - `btn-clear-all-params`: Clears all checkboxes to let users fix parameters and adjust their fixed values.
+- **Checklist (`params-checklist`), Bounds & Fixed Values**:
   - Dynamically populated based on active SAS kernel.
   - Examples for `sphere`: `radius`, `scale`, `background`, `sld`, `sld_solvent`.
-  - Checkboxes determine which parameters are actively varied in optimization and manifold sampling. Two textfield next to the parameter allow to determine the lower and upper bound for exploration. Unchecked parameters are automatically fixed at their default values and displayed in the summary table as "Fixed (Unticked)". Bounds are greyed out, if parameter is unchecked.
+  - **Free Parameters (Ticked [✓])**: Two text fields (`param-min`, `param-max`) allow specifying the lower and upper bounds for exploration and manifold sampling.
+  - **Fixed Parameters (Unticked [ ])**: The bounds box is hidden as it is not used, and replaced by an active text field (`param-fixed-val`) allowing the user to explicitly define the value the parameter is held constant at during fitting.
+  - **Bounds Memory**: Previous bound values are remembered in component state; if the user re-ticks a checkbox to free the parameter later, the exact previous bounds are restored. Unchecked parameters are displayed in the summary table as "Fixed (Unticked) at <value>".
 
 #### D. Landscape Exploration & Display Choices
 - **Solution Display Choice (`solution-display-choice`)**:

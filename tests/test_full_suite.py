@@ -481,22 +481,57 @@ def test_interface_layout_contains_all_components():
 
 
 def test_interface_param_bounds_toggle_callback():
-    """Verify toggling a parameter checkbox enables/disables its bounds inputs."""
+    """Verify toggling a parameter checkbox switches between bounds inputs and fixed value text field."""
     app = create_app()
-    cb_key = [k for k in app.callback_map.keys() if "param-min" in k and "disabled" in k][0]
+    cb_key = [k for k in app.callback_map.keys() if "param-bounds-box" in k][0]
     cb = app.callback_map[cb_key]["callback"].__wrapped__
 
-    # When checked (val has item)
-    dis_min, style_min, dis_max, style_max = cb(["radius"])
-    assert dis_min is False
-    assert dis_max is False
-    assert style_min["backgroundColor"] == "#ffffff"
+    # When checked: bounds visible, fixed value input hidden
+    bounds_style, fixed_style, row_style = cb(["radius"])
+    assert bounds_style["display"] == "flex"
+    assert fixed_style["display"] == "none"
 
-    # When unchecked (val is empty)
-    dis_min_u, style_min_u, dis_max_u, style_max_u = cb([])
-    assert dis_min_u is True
-    assert dis_max_u is True
-    assert style_min_u["backgroundColor"] == "#f1f5f9"
+    # When unchecked (fixed): bounds hidden (remembered in DOM), fixed value input visible
+    bounds_style_u, fixed_style_u, row_style_u = cb([])
+    assert bounds_style_u["display"] == "none"
+    assert fixed_style_u["display"] == "flex"
+
+
+def test_interface_fixed_parameter_value_setting():
+    """Verify that user-specified fixed parameter value is respected during evaluation."""
+    app = create_app()
+    cb_key = "..status-output.children...verdict-banner.style...verdict-text.children...upload-filename.children...active-experiment-label.children...session-id.data.."
+    cb_func = app.callback_map[cb_key]["callback"].__wrapped__
+
+    # Untick radius, tick scale; fix radius to 85.0
+    param_checks = [[], ["scale"]]
+    param_ids = [{"type": "param-check", "index": "radius"}, {"type": "param-check", "index": "scale"}]
+    param_mins = [1.0, 0.001]
+    param_maxs = [1000.0, 100.0]
+    param_fixeds = [85.0, 1.0]
+
+    res = cb_func(
+        1,
+        None,
+        "synthetic",
+        "sphere",
+        None,
+        param_checks,
+        param_mins,
+        param_maxs,
+        param_fixeds,
+        param_ids,
+        n_samples=500,
+        n_candidates=0,
+        solution_display_choice="narrow",
+        session_id="test_fixed_val_sess",
+    )
+
+    cached = SESSION_CACHE["test_fixed_val_sess"]
+    fit_res = cached["fit_result"]
+    assert "radius" not in fit_res.param_names
+    assert fit_res.fixed_params["radius"] == 85.0
+    assert cached["evaluator"].default_params["radius"] == 85.0
 
 
 def test_interface_toggle_upload_visibility():

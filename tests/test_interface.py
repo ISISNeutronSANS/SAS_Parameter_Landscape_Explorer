@@ -25,7 +25,7 @@ def test_load_sas_data_file_updates_experiment():
     cb_func = app.callback_map[cb_key]["callback"].__wrapped__
 
     # 1. Initial synthetic state
-    res_init = cb_func(None, None, "synthetic", "sphere", "", ["radius", "scale"], None, None, None, 2000, 5, "narrow", "session_test")
+    res_init = cb_func(None, None, "synthetic", "sphere", "", ["radius", "scale"], None, None, None, None, 2000, 5, "narrow", "session_test")
     assert "Synthetic" in res_init[4]
 
     # 2. Upload base64 encoded SAS data file
@@ -34,7 +34,7 @@ def test_load_sas_data_file_updates_experiment():
         with open(example_path, "rb") as f:
             raw = f.read()
         encoded = "data:application/octet-stream;base64," + base64.b64encode(raw).decode("utf-8")
-        res_upload = cb_func(None, encoded, "upload", "sphere", "uploaded_sample.dat", ["radius", "scale"], None, None, None, 2000, 5, "narrow", "session_test")
+        res_upload = cb_func(None, encoded, "upload", "sphere", "uploaded_sample.dat", ["radius", "scale"], None, None, None, None, 2000, 5, "narrow", "session_test")
         assert "uploaded_sample.dat" in res_upload[4]
         assert "97 pts" in res_upload[4]
         assert len(SESSION_CACHE["session_test"]["evaluator"].data.x) == 97
