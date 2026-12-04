@@ -51,7 +51,7 @@ C:\SAS_Landscape_Explorer\
 
 ### 1. $\chi^2$ Evaluation Engine (`sle.core.evaluator`)
 - Interfaces seamlessly with `sasmodels` and `sasdata`.
-- Supports any valid sasmodels kernel without model-specific coding (benchmarked against `sphere`, `cylinder`, `ellipsoid`, and `core_shell_sphere` with example data).
+- Supports any valid sasmodels kernel without model-specific coding (benchmarked against `sphere`, `cylinder`, `ellipsoid`, `core_shell_sphere`, `Hayter_CoreShellSphere`, `Hard_CoreShellSphere`, and `Sticky_Ellipsoids` with example data).
 - Vectorized and multiprocessing batch evaluation capable of processing **100,000+ parameter sets** in seconds.
 - Handles loading experimental data files with sasdata or generates realistic synthetic benchmark curves with Poisson/Gaussian noise.
 
@@ -113,7 +113,7 @@ C:\SAS_Landscape_Explorer\
 
 Ensure you are in the designated Conda environment:
 ```powershell
-conda activate SAS_Landscape_Explorer
+conda activate SLE_environment
 ```
 
 Install SLE in editable mode:

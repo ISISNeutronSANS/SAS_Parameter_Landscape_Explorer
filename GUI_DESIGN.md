@@ -68,7 +68,7 @@ Houses interactive settings inside a scrollable card container (`#f8fafc` backgr
 #### A. SAS Model Selection
 - **Header**: `Model Selection`
 - **Dropdown (`model-dropdown`)**:
-  - Options: Curated standard 1D SAS models (`sphere`, `cylinder`, `ellipsoid`, `core_shell_sphere`, `barbell`, `capped_cylinder`).
+  - Options: Curated standard 1D SAS models (`sphere`, `cylinder`, `ellipsoid`, `core_shell_sphere`, `barbell`, `capped_cylinder`, `Hayter_CoreShellSphere`, `Hard_CoreShellSphere`, `Sticky_Ellipsoids`).
   - Default: `sphere`.
   - Behavior: Changing the model immediately re-inspects available 1D parameters, updates the parameter checklist and suggested physical bounds, resets session cache, and runs an initial evaluation.
 

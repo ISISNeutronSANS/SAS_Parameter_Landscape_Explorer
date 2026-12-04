@@ -106,7 +106,7 @@ def test_evaluator_batch_evaluate_vectorization():
 
 def test_evaluator_all_standard_models():
     """Verify ModelEvaluator instantiates and evaluates all standard supported models."""
-    for model in ["sphere", "cylinder", "ellipsoid", "core_shell_sphere"]:
+    for model in ["sphere", "cylinder", "ellipsoid", "core_shell_sphere", "Hayter_CoreShellSphere", "Hard_CoreShellSphere", "Sticky_Ellipsoids"]:
         ev = ModelEvaluator(model)
         assert ev.model_name == model
         fitable = ev.get_fitable_1d_parameters()
@@ -116,6 +116,37 @@ def test_evaluator_all_standard_models():
         loss = float(np.mean(residuals ** 2))
         assert np.isfinite(loss)
         assert loss > 0
+
+
+def test_hayter_and_sticky_ellipsoids_snls_and_basis():
+    """Verify SNLS linear/nonlinear separation, basis matrix construction, and mode parameter fixing."""
+    from sle.core.smart_sans import construct_basis_matrix
+
+    for model_name in ["Hayter_CoreShellSphere", "Hard_CoreShellSphere", "Sticky_Ellipsoids"]:
+        kernel = load_kernel_safe(model_name)
+        lin, nonlin = inspect_model_parameters(kernel)
+        assert len(lin) >= 2
+        assert "background" in lin
+        assert len(nonlin) >= 5
+
+        # Verify basis matrix generation
+        q = np.logspace(-3, -0.5, 30)
+        B, col_names = construct_basis_matrix(q, kernel, {})
+        assert B.shape == (30, len(col_names))
+        assert len(col_names) == len(lin)
+        assert np.all(np.isfinite(B))
+
+        # Evaluator checks
+        ev = ModelEvaluator(model_name)
+        fitable = ev.get_fitable_1d_parameters()
+        assert "B_structure_factor_mode" not in fitable
+        assert "B_radius_effective_mode" not in fitable
+        assert "B_radius_effective" not in fitable
+        assert "B_radius_effective" not in ev.default_params
+        assert "B_radius_effective" not in ev.param_info
+        assert ev.default_params["B_structure_factor_mode"] == 1.0
+        assert ev.default_params["B_radius_effective_mode"] == 1.0
+
 
 
 # ============================================================================

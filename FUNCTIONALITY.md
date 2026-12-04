@@ -63,7 +63,7 @@ SLE is designed to systematically explore, map, classify, and visualize this ent
 ### 2.1 Evaluation Engine (`sle.core.evaluator`)
 
 The `ModelEvaluator` class encapsulates scattering simulation and $\chi_red^2$ loss calculation:
-- **Kernel Integration**: Dynamically loads any model from `sasmodels` (e.g. `sphere`, `cylinder`, `ellipsoid`, `core_shell_sphere`, or composite mixtures like `ellipsoid+raspberry+power_law`).
+- **Kernel Integration**: Dynamically loads any model from `sasmodels` (e.g. `sphere`, `cylinder`, `ellipsoid`, `core_shell_sphere`, `Hayter_CoreShellSphere`, `Hard_CoreShellSphere`, `Sticky_Ellipsoids`, or composite mixtures like `ellipsoid+raspberry+power_law`).
 - **Data Ingestion (`prepare_sas_data`, `parse_uploaded_data`)**:
   - Cleans non-positive $q$, non-finite intensities, and assigns realistic Poisson/Gaussian errors ($5\%$ default) if uncertainty columns are missing or zero.
 - **Vectorized Batch Evaluation (`evaluate_batch`)**:
