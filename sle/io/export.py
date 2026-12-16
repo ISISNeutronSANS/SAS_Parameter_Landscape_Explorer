@@ -188,11 +188,12 @@ def _generate_report_figures(
         fig2, (ax3, ax4) = plt.subplots(1, 2, figsize=(10, 4.0), dpi=200)
 
         # Eigenvalues
-        ev = fit_result.eigenvalues
+        ev = np.maximum(fit_result.eigenvalues, 1e-12)
         max_ev = max(float(ev[0]), 1e-12)
         cols = ["#2563eb" if (v / max_ev) >= 0.01 else "#ef4444" for v in ev]
         ax3.bar([f"#{i+1}" for i in range(len(ev))], ev, color=cols)
         ax3.set_yscale("log")
+        ax3.set_ylim(bottom=max(float(np.min(ev)) * 0.5, 1e-12))
         ax3.set_title("Hessian Eigenvalues (Stiff → Sloppy)")
         ax3.set_ylabel("Curvature λ")
         ax3.grid(True, axis="y", ls=":", alpha=0.5)

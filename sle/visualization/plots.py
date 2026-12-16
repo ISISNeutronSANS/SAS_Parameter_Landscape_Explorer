@@ -264,16 +264,17 @@ def plot_sloppy_directions(
 
     n_modes = len(eigenvalues)
     mode_labels = [f"Mode #{i+1}" for i in range(n_modes)]
-    max_ev = max(float(eigenvalues[0]), 1e-12)
-    rel_stiff = eigenvalues / max_ev
+    ev_pos = np.maximum(eigenvalues, 1e-12)
+    max_ev = max(float(ev_pos[0]), 1e-12)
+    rel_stiff = ev_pos / max_ev
 
     # Color code bars: blue for stiff (>0.01), red/orange for sloppy (<0.01)
-    bar_colors = ["#2563eb" if (ev / max_ev) >= 0.01 else "#ef4444" for ev in eigenvalues]
+    bar_colors = ["#2563eb" if (ev / max_ev) >= 0.01 else "#ef4444" for ev in ev_pos]
 
     fig.add_trace(
         go.Bar(
             x=mode_labels,
-            y=eigenvalues,
+            y=ev_pos,
             marker_color=bar_colors,
             text=[f"rel: {r:.1e}" for r in rel_stiff],
             textposition="auto",
