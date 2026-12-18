@@ -168,17 +168,20 @@ def test_mode_parameters_fixed_to_one_in_fitting_and_sampling(model_name):
     assert "B_radius_effective" not in fit_res.fixed_params
 
 
-def test_fixed_scale_parameters_preserved_in_fitting_and_exploration():
+@pytest.mark.parametrize("model_name,fit_params", [
+    ("Hayter_CoreShellSphere", ["B_radius", "B_thickness"]),
+    ("Hard_CoreShellSphere", ["B_radius", "B_thickness"]),
+    ("Sticky_Ellipsoids", ["B_radius_polar", "B_radius_equatorial"]),
+])
+def test_fixed_scale_parameters_preserved_in_fitting_and_exploration(model_name, fit_params):
     """Verify that user fixed values for A_scale and B_scale update model parameters and are preserved."""
     from sle.core.sampler import LandscapeSampler
 
-    ev = ModelEvaluator("Hayter_CoreShellSphere")
+    ev = ModelEvaluator(model_name)
     # User fixes A_scale to 2.5 and B_scale to 0.5
     ev.default_params["A_scale"] = 2.5
     ev.default_params["B_scale"] = 0.5
 
-    # Fit only nonlinear parameters, keeping A_scale and B_scale fixed
-    fit_params = ["B_radius", "B_thickness"]
     sampler = LandscapeSampler(ev, fit_params=fit_params)
 
     # 1. Test fit()
@@ -194,6 +197,28 @@ def test_fixed_scale_parameters_preserved_in_fitting_and_exploration():
     assert np.isclose(res_exp.params["B_scale"], 0.5)
     assert np.isclose(res_exp.fixed_params["A_scale"], 2.5)
     assert np.isclose(res_exp.fixed_params["B_scale"], 0.5)
+
+
+def test_single_component_fixed_scale_and_background():
+    """Verify that fixing scale and background on single-component models strictly preserves fixed values."""
+    from sle.core.sampler import LandscapeSampler
+
+    ev = ModelEvaluator("sphere")
+    ev.default_params["scale"] = 0.75
+    ev.default_params["background"] = 0.02
+
+    sampler = LandscapeSampler(ev, fit_params=["radius"])
+    res = sampler.fit()
+    assert np.isclose(res.params["scale"], 0.75)
+    assert np.isclose(res.params["background"], 0.02)
+    assert np.isclose(res.fixed_params["scale"], 0.75)
+    assert np.isclose(res.fixed_params["background"], 0.02)
+
+    res_exp = sampler.explore_and_fit(n_samples=25, n_candidates=2, n_manifold_samples=15)
+    assert np.isclose(res_exp.params["scale"], 0.75)
+    assert np.isclose(res_exp.params["background"], 0.02)
+    assert np.isclose(res_exp.fixed_params["scale"], 0.75)
+    assert np.isclose(res_exp.fixed_params["background"], 0.02)
 
 
 def test_zero_default_parameters_bounded_exploration():
