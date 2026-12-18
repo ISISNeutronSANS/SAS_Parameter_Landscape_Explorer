@@ -55,56 +55,31 @@ def prepare_sas_data(
     if isinstance(source, str):
         if not os.path.exists(source):
             raise FileNotFoundError(f"SAS data file not found: {source}")
-        loaded = None
-        try:
-            from sasdata.dataloader.loader import Loader
+        from sasdata.dataloader.loader import Loader
 
-            loader = Loader()
-            loaded = loader.load(source)
-        except Exception:
-            loaded = None
+        loader = Loader()
+        loaded = loader.load(source)
+        if not loaded or len(loaded) == 0:
+            raise ValueError(f"sasdata loader could not read valid scattering data from '{source}'")
 
-        if loaded:
-            data_obj = loaded[0]
-            if not hasattr(data_obj, "x") or not hasattr(data_obj, "y"):
-                raise ValueError(
-                    f"File '{source}' contains 2D data ({type(data_obj).__name__}). "
-                    "Only 1D scattering curves (I(Q) vs Q) are supported."
-                )
-            x = np.asarray(data_obj.x, dtype=np.float64)
-            y = np.asarray(data_obj.y, dtype=np.float64)
-            dy = (
-                np.asarray(data_obj.dy, dtype=np.float64)
-                if getattr(data_obj, "dy", None) is not None
-                else None
+        data_obj = loaded[0]
+        if not hasattr(data_obj, "x") or not hasattr(data_obj, "y"):
+            raise ValueError(
+                f"File '{source}' contains 2D data ({type(data_obj).__name__}). "
+                "Only 1D scattering curves (I(Q) vs Q) are supported."
             )
-            dx = (
-                np.asarray(data_obj.dx, dtype=np.float64)
-                if getattr(data_obj, "dx", None) is not None
-                else None
-            )
-        else:
-            # Fallback for ASCII files with arbitrary header text or non-standard comments
-            numeric_rows = []
-            with open(source, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    parts = line.strip().split()
-                    if not parts:
-                        continue
-                    try:
-                        row = [float(p) for p in parts[:4]]
-                        if len(row) >= 2:
-                            numeric_rows.append(row)
-                    except ValueError:
-                        continue
-            if len(numeric_rows) < 2:
-                raise ValueError(f"Could not extract numeric Q and I columns from {source}")
-            min_cols = min(len(r) for r in numeric_rows)
-            arr = np.array([r[:min_cols] for r in numeric_rows], dtype=np.float64)
-            x = arr[:, 0]
-            y = arr[:, 1]
-            dy = arr[:, 2] if min_cols >= 3 else None
-            dx = arr[:, 3] if min_cols >= 4 else None
+        x = np.asarray(data_obj.x, dtype=np.float64)
+        y = np.asarray(data_obj.y, dtype=np.float64)
+        dy = (
+            np.asarray(data_obj.dy, dtype=np.float64)
+            if getattr(data_obj, "dy", None) is not None
+            else None
+        )
+        dx = (
+            np.asarray(data_obj.dx, dtype=np.float64)
+            if getattr(data_obj, "dx", None) is not None
+            else None
+        )
 
     elif isinstance(source, SasmodelsData1D):
         x = np.asarray(source.x, dtype=np.float64)
@@ -142,6 +117,9 @@ def prepare_sas_data(
 
     x = x[valid_mask]
     y = y[valid_mask]
+
+    if len(x) < 2:
+        raise ValueError(f"Data source '{source}' contains fewer than 2 valid 1D data points (found {len(x)}).")
 
     if dy is not None:
         dy = dy[valid_mask]
@@ -508,17 +486,28 @@ class ModelEvaluator:
         self,
         params: Optional[Dict[str, float]] = None,
         normalized: bool = True,
+        n_free: Optional[int] = None,
     ) -> float:
         """
         Compute χ² for given parameters.
 
         Args:
             params: Parameter values.
-            normalized: If True, returns reduced χ² (divided by N points).
+            normalized: If True, returns reduced χ² (divided by degrees of freedom dof = N - P).
+            n_free: Number of freely adjusted parameters. If specified, dof = max(N - n_free, 1).
+                    If None, defaults to max(N - len(params), 1) if params given, else N.
         """
         res = self.residuals(params)
         val = float(np.dot(res, res))
-        return val / self._n_data if normalized else val
+        if not normalized:
+            return val
+        if n_free is not None:
+            dof = max(self._n_data - n_free, 1)
+        elif params is not None and len(params) > 0:
+            dof = max(self._n_data - len(params), 1)
+        else:
+            dof = max(self._n_data, 1)
+        return val / dof
 
     def evaluate_batch(
         self,

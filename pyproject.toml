@@ -22,6 +22,8 @@ dependencies = [
     "umap-learn",
     "h5py",
     "reportlab",
+    "sasmodels",
+    "sasdata",
 ]
 
 [project.optional-dependencies]
@@ -34,4 +36,4 @@ sle = "sle.interface.app:run_app"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["sle*", "Smart_SANS_parameter*"]
+include = ["sle*"]

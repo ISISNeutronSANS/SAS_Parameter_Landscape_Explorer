@@ -62,8 +62,10 @@ class FitResult:
         """
         if self.manifold_samples is None or len(self.manifold_samples) == 0:
             return np.empty((0, len(self.param_names))), np.empty((0,))
-        metric_vals = (np.maximum(self.manifold_chi2 - self.chi2_min, 0.0)) if relative else self.manifold_chi2
-        mask = (metric_vals >= min_chi2) & (metric_vals <= max_chi2)
+        metric_vals = (self.manifold_chi2 - self.chi2_min) if relative else self.manifold_chi2
+        if relative:
+            metric_vals = np.maximum(metric_vals, 0.0)
+        mask = (metric_vals >= min_chi2 - 1e-9) & (metric_vals <= max_chi2 + 1e-9)
         if not np.any(mask):
             return np.empty((0, len(self.param_names))), np.empty((0,))
         return self.manifold_samples[mask], self.manifold_chi2[mask]
@@ -218,6 +220,7 @@ class LandscapeSampler:
             bounds=(lower_b, upper_b),
             method=method,
             max_nfev=max_nfev,
+            diff_step=1e-4,
             args=(base_p,),
         )
 
@@ -230,18 +233,18 @@ class LandscapeSampler:
         n_data = len(residuals)
         n_free = len(self.fit_params)
         dof = max(n_data - n_free, 1)
-        chi2_min = chi2_sum / n_data
+        chi2_min = chi2_sum / dof
 
         # Jacobian and Hessian calculation
         if (
             hasattr(opt_res, "jac")
             and opt_res.jac is not None
             and opt_res.jac.shape == (n_data, n_free)
-            and np.any(np.abs(opt_res.jac) > 1e-12)
+            and np.linalg.norm(opt_res.jac) > 1e-12
         ):
             jacobian = np.asarray(opt_res.jac, dtype=np.float64)
         else:
-            jacobian = self.compute_jacobian(best_params)
+            jacobian = self.compute_jacobian(best_params, rel_step=1e-4)
 
         # Gauss-Newton Hessian approximation: H = J^T J
         hessian = np.dot(jacobian.T, jacobian)
@@ -266,6 +269,7 @@ class LandscapeSampler:
             for j in range(n_free):
                 denom = std_diag[i] * std_diag[j]
                 corr_matrix[i, j] = cov[i, j] / denom if denom > 0 else 0.0
+        np.fill_diagonal(corr_matrix, 1.0)
         corr_matrix = np.clip(corr_matrix, -1.0, 1.0)
 
         # Eigendecomposition H = V Λ V^T
@@ -723,7 +727,7 @@ class LandscapeSampler:
         accepted_samples = accepted_samples[sort_order]
         accepted_chi2 = accepted_chi2[sort_order]
 
-        dchi2 = accepted_chi2 - fit_result.chi2_min
+        dchi2 = np.maximum(accepted_chi2 - fit_result.chi2_min, 0.0)
         fit_result.manifold_samples = accepted_samples
         fit_result.manifold_chi2 = accepted_chi2
         fit_result.n_under_10 = int(np.sum(dchi2 <= 10.0))
