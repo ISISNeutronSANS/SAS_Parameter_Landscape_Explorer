@@ -18,19 +18,16 @@ from sasmodels.direct_model import DirectModel
 
 def load_kernel_model(model_name: str):
     """Load sasmodels kernel safely, supporting composite model definitions and aliases."""
-    try:
-        return load_model(model_name)
-    except Exception:
-        name = str(model_name).strip()
-        if name in ("Hayter_CoreShellSphere", "hayter_coreshellsphere", "hayter_core_shell_sphere"):
-            return load_model("power_law+core_shell_sphere@hayter_msa")
-        elif name in ("Hard_CoreShellSphere", "hard_coreshellsphere", "hard_core_shell_sphere"):
-            return load_model("power_law+core_shell_sphere@hardsphere")
-        elif name in ("Sticky_Ellipsoids", "sticky_ellipsoids", "sticky_ellipsoid"):
-            return load_model("power_law+ellipsoid@stickyhardsphere")
-        elif name in ("Ellipsoid_Rasberry", "EllipsoidRasberry"):
-            return load_model("ellipsoid+raspberry+power_law")
-        raise
+    name = str(model_name).strip()
+    if name in ("Hayter_CoreShellSphere", "hayter_coreshellsphere", "hayter_core_shell_sphere"):
+        return load_model("power_law+core_shell_sphere@hayter_msa")
+    elif name in ("Hard_CoreShellSphere", "hard_coreshellsphere", "hard_core_shell_sphere"):
+        return load_model("power_law+core_shell_sphere@hardsphere")
+    elif name in ("Sticky_Ellipsoids", "sticky_ellipsoids", "sticky_ellipsoid"):
+        return load_model("power_law+ellipsoid@stickyhardsphere")
+    elif name in ("Ellipsoid_Rasberry", "EllipsoidRasberry"):
+        return load_model("ellipsoid+raspberry+power_law")
+    return load_model(name)
 
 
 def prepare_sas_data(

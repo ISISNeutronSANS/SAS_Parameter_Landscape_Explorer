@@ -24,22 +24,13 @@ def load_kernel_safe(kernel_or_name: Any):
         return kernel_or_name
     name = str(kernel_or_name).strip()
     if name in ("Ellipsoid_Rasberry", "EllipsoidRasberry"):
-        name = "ellipsoid+raspberry+power_law"
+        return load_model("ellipsoid+raspberry+power_law")
     elif name in ("Hayter_CoreShellSphere", "hayter_coreshellsphere", "hayter_core_shell_sphere"):
-        try:
-            return load_model(name)
-        except Exception:
-            return load_model("power_law+core_shell_sphere@hayter_msa")
+        return load_model("power_law+core_shell_sphere@hayter_msa")
     elif name in ("Hard_CoreShellSphere", "hard_coreshellsphere", "hard_core_shell_sphere"):
-        try:
-            return load_model(name)
-        except Exception:
-            return load_model("power_law+core_shell_sphere@hardsphere")
+        return load_model("power_law+core_shell_sphere@hardsphere")
     elif name in ("Sticky_Ellipsoids", "sticky_ellipsoids", "sticky_ellipsoid"):
-        try:
-            return load_model(name)
-        except Exception:
-            return load_model("power_law+ellipsoid@stickyhardsphere")
+        return load_model("power_law+ellipsoid@stickyhardsphere")
     return load_model(name)
 
 
