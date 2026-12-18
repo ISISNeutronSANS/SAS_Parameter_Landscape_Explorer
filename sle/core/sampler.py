@@ -191,7 +191,9 @@ class LandscapeSampler:
         """
         base_p = self.evaluator.default_params.copy()
         if initial_params:
-            base_p.update(initial_params)
+            for k in self.fit_params:
+                if k in initial_params:
+                    base_p[k] = float(initial_params[k])
         else:
             # If scale is in fit_params and not provided, estimate scale from data
             if "scale" in self.fit_params:
@@ -298,6 +300,9 @@ class LandscapeSampler:
 
         all_1d_params = self.evaluator.get_fitable_1d_parameters()
         fixed_params = {k: float(best_params[k]) for k in all_1d_params if k not in self.fit_params}
+        for mode_p in ("B_structure_factor_mode", "B_radius_effective_mode", "structure_factor_mode", "radius_effective_mode"):
+            if mode_p in self.evaluator.param_info and mode_p in best_params:
+                fixed_params[mode_p] = float(best_params[mode_p])
 
         return FitResult(
             success=bool(opt_res.success),
@@ -336,16 +341,38 @@ class LandscapeSampler:
 
         for p in self.fit_params:
             if "radius" in p or "length" in p or "thickness" in p:
-                ranges[p] = (r_low, r_high)
+                low, high = r_low, r_high
             elif "scale" in p:
-                ranges[p] = (1e-4, 1e2)
+                low, high = 1e-4, 1e2
             elif "background" in p:
-                ranges[p] = (0.0, max(y_min * 1.5, 0.1))
+                low, high = 0.0, max(y_min * 1.5, 0.1)
             elif "sld" in p:
-                ranges[p] = (-2.0, 15.0)
+                low, high = -2.0, 15.0
+            elif "volfraction" in p:
+                low, high = 1e-4, 0.74
+            elif "power" in p:
+                low, high = 1.0, 5.0
             else:
                 def_val = abs(self.evaluator.default_params.get(p, 1.0))
-                ranges[p] = (max(def_val * 0.1, 1e-4), def_val * 10.0)
+                if def_val <= 1e-4:
+                    low, high = 0.0, 10.0
+                else:
+                    low, high = max(def_val * 0.1, 1e-4), max(def_val * 10.0, 1.0)
+
+            if self.bounds and p in self.bounds:
+                b_low, b_high = self.bounds[p]
+                if b_low < b_high:
+                    low = max(low, b_low)
+                    high = min(high, b_high)
+                    if low >= high:
+                        low, high = b_low, b_high
+
+            if low > high:
+                low, high = high, low
+            elif low == high:
+                high = low + 1e-5
+
+            ranges[p] = (float(low), float(high))
         return ranges
 
     def smart_bounded_exploration(
@@ -382,7 +409,11 @@ class LandscapeSampler:
         if self.bounds:
             for k, (b_low, b_high) in self.bounds.items():
                 if k in explore_bounds:
-                    explore_bounds[k] = (max(explore_bounds[k][0], b_low), min(explore_bounds[k][1], b_high))
+                    low = max(explore_bounds[k][0], b_low)
+                    high = min(explore_bounds[k][1], b_high)
+                    if low >= high:
+                        low, high = b_low, b_high
+                    explore_bounds[k] = (low, high)
                 else:
                     explore_bounds[k] = (b_low, b_high)
 
@@ -622,12 +653,24 @@ class LandscapeSampler:
         samples_global = np.empty((n_global, n_pars), dtype=np.float64)
         for j, k in enumerate(self.fit_params):
             low, high = p_ranges.get(k, self.bounds[k])
+            if low > high:
+                low, high = high, low
+            elif low == high:
+                high = low + 1e-5
             if "scale" in k:
-                l_low, l_high = np.log10(max(low, 1e-5)), np.log10(max(high, 1e-4))
-                samples_global[:, j] = 10 ** rng.uniform(l_low, l_high, n_global)
+                l_low = np.log10(max(low, 1e-8))
+                l_high = np.log10(max(high, 1e-7))
+                if l_low >= l_high:
+                    samples_global[:, j] = float(low)
+                else:
+                    samples_global[:, j] = 10 ** rng.uniform(l_low, l_high, n_global)
             elif "radius" in k or "length" in k or "thickness" in k:
-                l_low, l_high = np.log10(max(low, 1.0)), np.log10(max(high, 10.0))
-                samples_global[:, j] = 10 ** rng.uniform(l_low, l_high, n_global)
+                l_low = np.log10(max(low, 1.0))
+                l_high = np.log10(max(high, 2.0))
+                if l_low >= l_high:
+                    samples_global[:, j] = float(low)
+                else:
+                    samples_global[:, j] = 10 ** rng.uniform(l_low, l_high, n_global)
             else:
                 samples_global[:, j] = rng.uniform(low, high, n_global)
         all_candidate_batches.append(samples_global)

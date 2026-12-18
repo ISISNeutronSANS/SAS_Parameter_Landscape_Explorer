@@ -24,7 +24,13 @@ def load_kernel_safe(kernel_or_name: Any):
         return kernel_or_name
     name = str(kernel_or_name).strip()
     if name in ("Ellipsoid_Rasberry", "EllipsoidRasberry"):
-        name = "ellipsoid+raspberry+power_law"
+        return load_model("ellipsoid+raspberry+power_law")
+    elif name in ("Hayter_CoreShellSphere", "hayter_coreshellsphere", "hayter_core_shell_sphere"):
+        return load_model("power_law+core_shell_sphere@hayter_msa")
+    elif name in ("Hard_CoreShellSphere", "hard_coreshellsphere", "hard_core_shell_sphere"):
+        return load_model("power_law+core_shell_sphere@hardsphere")
+    elif name in ("Sticky_Ellipsoids", "sticky_ellipsoids", "sticky_ellipsoid"):
+        return load_model("power_law+ellipsoid@stickyhardsphere")
     return load_model(name)
 
 
@@ -78,6 +84,11 @@ def solve_bvls(
     if upper_bounds is None:
         upper_bounds = np.full(P, np.inf, dtype=float)
 
+    if not np.all(np.isfinite(w_B)) or not np.all(np.isfinite(w_y)):
+        c_opt = np.zeros(P, dtype=float)
+        fitted_intensity = np.zeros(N, dtype=float)
+        return c_opt, fitted_intensity, float("inf")
+
     res = lsq_linear(w_B, w_y, bounds=(lower_bounds, upper_bounds), method="bvls")
     c_opt = res.x
     fitted_intensity = basis_matrix @ c_opt
@@ -93,8 +104,12 @@ def construct_basis_matrix(
     nonlinear_values: Dict[str, float],
     fixed_values: Optional[Dict[str, float]] = None,
     default_values: Optional[Dict[str, float]] = None,
-) -> Tuple[np.ndarray, List[str]]:
-    """Construct basis design matrix B(q) for linear components."""
+    return_fixed: bool = False,
+) -> Union[Tuple[np.ndarray, List[str]], Tuple[np.ndarray, List[str], np.ndarray]]:
+    """
+    Construct basis design matrix B(q) for free linear components.
+    Excludes fixed scales and fixed background, and computes the fixed intensity offset I_fixed.
+    """
     data = empty_data1D(q)
     direct = DirectModel(data, kernel)
     available = get_all_kernel_parameter_names(kernel)
@@ -107,35 +122,76 @@ def construct_basis_matrix(
     raw_params.update(nonlinear_values)
 
     base_params = {k: v for k, v in raw_params.items() if k in available}
+    for mode_name in ("B_structure_factor_mode", "B_radius_effective_mode", "structure_factor_mode", "radius_effective_mode"):
+        if mode_name in available and mode_name not in base_params:
+            base_params[mode_name] = 1.0
+
+    base_params.pop("B_radius_effective", None)
+    base_params.pop("radius_effective", None)
+
+    fixed_dict = dict(fixed_values) if fixed_values else {}
     comp_scales = [p for p in available if "_" in p and p.endswith("_scale")]
-    component_scales = sorted(comp_scales) if comp_scales else (["scale"] if "scale" in available else [])
+    all_scales = sorted(comp_scales) if comp_scales else (["scale"] if "scale" in available else [])
+
+    free_scales = [s for s in all_scales if s not in fixed_dict]
+    bg_is_free = ("background" in available and "background" not in fixed_dict)
+
+    # Compute fixed baseline intensity contribution
+    eval_fixed = dict(base_params)
+    for s in free_scales:
+        eval_fixed[s] = 0.0
+    if bg_is_free:
+        eval_fixed["background"] = 0.0
+    eval_fixed.pop("B_radius_effective", None)
+    eval_fixed.pop("radius_effective", None)
+
+    has_fixed_scale = any(s in fixed_dict for s in all_scales)
+    has_fixed_bg = ("background" in fixed_dict)
+    if has_fixed_scale or has_fixed_bg:
+        try:
+            I_fixed = direct(**eval_fixed)
+        except Exception:
+            I_fixed = np.zeros_like(q)
+    else:
+        I_fixed = np.zeros_like(q)
 
     columns = []
     col_names = []
 
-    if len(component_scales) > 1 or (component_scales and component_scales[0] != "scale"):
-        for comp_scale in component_scales:
+    if len(all_scales) > 1 or (all_scales and all_scales[0] != "scale"):
+        for comp_scale in free_scales:
             eval_params = dict(base_params)
-            for s in component_scales:
+            for s in all_scales:
                 eval_params[s] = 0.0
             eval_params["background"] = 0.0
             eval_params[comp_scale] = 1.0
+            eval_params.pop("B_radius_effective", None)
+            eval_params.pop("radius_effective", None)
             col_I = direct(**eval_params)
             columns.append(col_I)
             col_names.append(comp_scale)
     else:
-        eval_params = dict(base_params)
-        eval_params["scale"] = 1.0
-        eval_params["background"] = 0.0
-        col_I = direct(**eval_params)
-        columns.append(col_I)
-        col_names.append("scale")
+        if "scale" in free_scales:
+            eval_params = dict(base_params)
+            eval_params["scale"] = 1.0
+            eval_params["background"] = 0.0
+            eval_params.pop("B_radius_effective", None)
+            eval_params.pop("radius_effective", None)
+            col_I = direct(**eval_params)
+            columns.append(col_I)
+            col_names.append("scale")
 
-    if "background" in available:
+    if bg_is_free:
         columns.append(np.ones_like(q))
         col_names.append("background")
 
-    B = np.column_stack(columns)
+    if columns:
+        B = np.column_stack(columns)
+    else:
+        B = np.empty((len(q), 0), dtype=np.float64)
+
+    if return_fixed:
+        return B, col_names, I_fixed
     return B, col_names
 
 
@@ -216,7 +272,21 @@ def explore_bounded_landscape(
                 except Exception:
                     pass
 
-    free_nl = [p for p in nonlinear_params if p not in exclude_angles and p not in fixed_dict]
+    available_pars = set(get_all_kernel_parameter_names(kernel))
+    mode_params = {"B_structure_factor_mode", "B_radius_effective_mode", "structure_factor_mode", "radius_effective_mode"}
+    for mp in mode_params:
+        if mp in available_pars:
+            if mp not in fixed_dict:
+                fixed_dict[mp] = 1.0
+            base_defaults[mp] = 1.0
+
+    base_defaults.pop("B_radius_effective", None)
+    base_defaults.pop("radius_effective", None)
+    fixed_dict.pop("B_radius_effective", None)
+    fixed_dict.pop("radius_effective", None)
+
+    non_model_pars = {"theta", "phi", "psi", "A_theta", "A_phi", "A_psi", "B_theta", "B_phi", "B_psi", "B_radius_effective", "radius_effective"}
+    free_nl = [p for p in nonlinear_params if p not in non_model_pars and p not in fixed_dict and not p.endswith("_mode")]
     active_lin = [p for p in linear_params if p not in fixed_dict]
     all_param_names = free_nl + active_lin
 
@@ -227,7 +297,12 @@ def explore_bounded_landscape(
     active_bounds: Dict[str, Tuple[float, float]] = {}
     for p in free_nl:
         if bounds and p in bounds:
-            active_bounds[p] = (float(bounds[p][0]), float(bounds[p][1]))
+            b_low, b_high = float(bounds[p][0]), float(bounds[p][1])
+            if b_low > b_high:
+                b_low, b_high = b_high, b_low
+            elif b_low == b_high:
+                b_high = b_low + 1e-5
+            active_bounds[p] = (b_low, b_high)
         elif "radius" in p or "length" in p or "thickness" in p:
             active_bounds[p] = (r_low, r_high)
         elif "sld" in p:
@@ -238,7 +313,10 @@ def explore_bounded_landscape(
             active_bounds[p] = (1.0, 5.0)
         else:
             def_val = abs(base_defaults.get(p, 1.0))
-            active_bounds[p] = (max(def_val * 0.1, 1e-4), max(def_val * 10.0, 1.0))
+            if def_val <= 1e-4:
+                active_bounds[p] = (0.0, 10.0)
+            else:
+                active_bounds[p] = (max(def_val * 0.1, 1e-4), max(def_val * 10.0, 1.0))
 
     rng = np.random.default_rng(random_seed)
     candidates_nl_list: List[Dict[str, float]] = []
@@ -263,8 +341,18 @@ def explore_bounded_landscape(
                     cand[p] = float(base_defaults.get(p, (active_bounds[p][0] + active_bounds[p][1]) / 2.0))
             candidates_nl_list.append(cand)
             try:
-                B, col_names = construct_basis_matrix(q_v, kernel, cand, fixed_dict, default_values=base_defaults)
-                c_opt, _, red_chi2 = solve_bvls(B, I_v, dI_v)
+                B, col_names, I_fixed = construct_basis_matrix(
+                    q_v, kernel, cand, fixed_dict, default_values=base_defaults, return_fixed=True
+                )
+                y_target = I_v - I_fixed
+                if B.shape[1] > 0:
+                    c_opt, fitted_lin, _ = solve_bvls(B, y_target, dI_v)
+                    fitted_total = I_fixed + fitted_lin
+                else:
+                    fitted_total = I_fixed
+                diff = (I_v - fitted_total) / np.maximum(dI_v, 1e-12)
+                dof = max(len(I_v) - len(free_nl) - len(col_names), 1)
+                red_chi2 = float(np.sum(diff**2) / dof)
                 scan_records.append((float(val), cand, float(red_chi2)))
             except Exception:
                 scan_records.append((float(val), cand, float("inf")))
@@ -305,10 +393,24 @@ def explore_bounded_landscape(
         cand = {}
         for p in free_nl:
             low, high = active_bounds[p]
+            if low > high:
+                low, high = high, low
+            elif low == high:
+                high = low + 1e-5
             if "radius" in p or "length" in p or "thickness" in p:
-                cand[p] = float(10 ** rng.uniform(np.log10(max(low, 1.0)), np.log10(max(high, 2.0))))
+                l_min = np.log10(max(low, 1.0))
+                l_max = np.log10(max(high, 2.0))
+                if l_min >= l_max:
+                    cand[p] = float(low)
+                else:
+                    cand[p] = float(10 ** rng.uniform(l_min, l_max))
             elif "volfraction" in p:
-                cand[p] = float(10 ** rng.uniform(np.log10(max(low, 1e-4)), np.log10(max(high, 1e-3))))
+                l_min = np.log10(max(low, 1e-4))
+                l_max = np.log10(max(high, 1e-3))
+                if l_min >= l_max:
+                    cand[p] = float(low)
+                else:
+                    cand[p] = float(10 ** rng.uniform(l_min, l_max))
             else:
                 cand[p] = float(rng.uniform(low, high))
         candidates_nl_list.append(cand)
@@ -316,8 +418,20 @@ def explore_bounded_landscape(
     evaluated_records = []
     for cand_nl in candidates_nl_list:
         try:
-            B, col_names = construct_basis_matrix(q_v, kernel, cand_nl, fixed_dict, default_values=base_defaults)
-            c_opt, _, red_chi2 = solve_bvls(B, I_v, dI_v)
+            B, col_names, I_fixed = construct_basis_matrix(
+                q_v, kernel, cand_nl, fixed_dict, default_values=base_defaults, return_fixed=True
+            )
+            y_target = I_v - I_fixed
+            if B.shape[1] > 0:
+                c_opt, fitted_lin, _ = solve_bvls(B, y_target, dI_v)
+                fitted_total = I_fixed + fitted_lin
+            else:
+                c_opt = np.empty(0, dtype=float)
+                fitted_total = I_fixed
+            diff = (I_v - fitted_total) / np.maximum(dI_v, 1e-12)
+            dof = max(len(I_v) - len(free_nl) - len(col_names), 1)
+            red_chi2 = float(np.sum(diff**2) / dof)
+
             if np.isfinite(red_chi2) and red_chi2 > 0:
                 p_full = dict(base_defaults)
                 p_full.update(fixed_dict)
@@ -337,6 +451,8 @@ def explore_bounded_landscape(
     if not evaluated_records:
         fallback_p = dict(base_defaults)
         fallback_p.update(fixed_dict)
+        fallback_p.pop("B_radius_effective", None)
+        fallback_p.pop("radius_effective", None)
         return (
             [{"candidate_id": 1, "rank": 1, "params": fallback_p, "chi2": 1e6, "nonlinear_params": {}, "linear_params": {}, "distance_to_best": 0.0}],
             np.zeros((1, len(all_param_names))),

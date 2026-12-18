@@ -46,6 +46,9 @@ CURATED_MODELS = [
     {"label": "Core-Shell Sphere", "value": "core_shell_sphere"},
     {"label": "Barbell", "value": "barbell"},
     {"label": "Capped Cylinder", "value": "capped_cylinder"},
+    {"label": "Hayter Core-Shell Sphere (Hayter_CoreShellSphere)", "value": "Hayter_CoreShellSphere"},
+    {"label": "Hard Core-Shell Sphere (Hard_CoreShellSphere)", "value": "Hard_CoreShellSphere"},
+    {"label": "Sticky Ellipsoids (Sticky_Ellipsoids)", "value": "Sticky_Ellipsoids"},
 ]
 
 
@@ -171,6 +174,7 @@ def create_param_row(
                         type="number",
                         value=default_val,
                         step="any",
+                        debounce=True,
                         style=fixed_input_style,
                     ),
                 ],
@@ -768,6 +772,8 @@ def create_app() -> dash.Dash:
             ridge_info = sampler.trace_ridge_valley(fit_res, delta_chi2=10.0)
         else:
             initial_p = cached.get("fit_result").params.copy() if (cached and "fit_result" in cached and cached["fit_result"].model_name == model_name) else None
+            if initial_p and user_fixed:
+                initial_p.update(user_fixed)
             fit_res = sampler.fit(initial_params=initial_p)
             samples, chi2s = sampler.sample_manifold(
                 fit_res,
@@ -777,6 +783,11 @@ def create_app() -> dash.Dash:
                 n_samples=sample_count,
             )
             ridge_info = sampler.trace_ridge_valley(fit_res, delta_chi2=10.0)
+
+        # Strictly preserve user fixed values in fit_res.params and fit_res.fixed_params
+        if user_fixed:
+            fit_res.params.update(user_fixed)
+            fit_res.fixed_params.update(user_fixed)
 
         # Synchronize evaluator default parameters with updated best fit
         ev.default_params.update(fit_res.params)

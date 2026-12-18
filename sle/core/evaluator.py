@@ -16,6 +16,20 @@ from sasmodels.data import Data1D as SasmodelsData1D
 from sasmodels.direct_model import DirectModel
 
 
+def load_kernel_model(model_name: str):
+    """Load sasmodels kernel safely, supporting composite model definitions and aliases."""
+    name = str(model_name).strip()
+    if name in ("Hayter_CoreShellSphere", "hayter_coreshellsphere", "hayter_core_shell_sphere"):
+        return load_model("power_law+core_shell_sphere@hayter_msa")
+    elif name in ("Hard_CoreShellSphere", "hard_coreshellsphere", "hard_core_shell_sphere"):
+        return load_model("power_law+core_shell_sphere@hardsphere")
+    elif name in ("Sticky_Ellipsoids", "sticky_ellipsoids", "sticky_ellipsoid"):
+        return load_model("power_law+ellipsoid@stickyhardsphere")
+    elif name in ("Ellipsoid_Rasberry", "EllipsoidRasberry"):
+        return load_model("ellipsoid+raspberry+power_law")
+    return load_model(name)
+
+
 def prepare_sas_data(
     source: Any,
     qmin: Optional[float] = None,
@@ -192,9 +206,59 @@ def generate_synthetic_data(
             "scale": 1.0,
             "background": 0.001,
         },
+        "Hayter_CoreShellSphere": {
+            "A_scale": 1e-6,
+            "A_power": 4.0,
+            "B_scale": 1.0,
+            "B_radius": 60.0,
+            "B_thickness": 10.0,
+            "B_sld_core": 1.0,
+            "B_sld_shell": 2.0,
+            "B_sld_solvent": 3.0,
+            "B_volfraction": 0.0192,
+            "B_charge": 19.0,
+            "B_temperature": 318.16,
+            "B_concentration_salt": 0.0,
+            "B_dielectconst": 71.08,
+            "B_structure_factor_mode": 1.0,
+            "B_radius_effective_mode": 1.0,
+            "scale": 1.0,
+            "background": 0.001,
+        },
+        "Sticky_Ellipsoids": {
+            "A_scale": 1e-6,
+            "A_power": 4.0,
+            "B_scale": 1.0,
+            "B_sld": 4.0,
+            "B_sld_solvent": 1.0,
+            "B_radius_polar": 20.0,
+            "B_radius_equatorial": 400.0,
+            "B_volfraction": 0.2,
+            "B_perturb": 0.05,
+            "B_stickiness": 0.2,
+            "B_structure_factor_mode": 1.0,
+            "B_radius_effective_mode": 1.0,
+            "scale": 1.0,
+            "background": 0.001,
+        },
+        "Hard_CoreShellSphere": {
+            "A_scale": 1e-6,
+            "A_power": 4.0,
+            "B_scale": 1.0,
+            "B_radius": 60.0,
+            "B_thickness": 10.0,
+            "B_sld_core": 1.0,
+            "B_sld_shell": 2.0,
+            "B_sld_solvent": 3.0,
+            "B_volfraction": 0.2,
+            "B_structure_factor_mode": 1.0,
+            "B_radius_effective_mode": 1.0,
+            "scale": 1.0,
+            "background": 0.001,
+        },
     }
 
-    kernel = load_model(model_name)
+    kernel = load_kernel_model(model_name)
     p = standard_defaults.get(model_name, {}).copy()
     if not p:
         for kp in kernel.info.parameters.kernel_parameters + kernel.info.parameters.common_parameters:
@@ -223,7 +287,7 @@ def _eval_chunk_worker(args: Tuple) -> np.ndarray:
     """
     model_name, x, y, dy, dx, param_names, param_chunk, base_params, normalized = args
     data = SasmodelsData1D(x=x, y=y, dy=dy, dx=dx)
-    kernel = load_model(model_name)
+    kernel = load_kernel_model(model_name)
     calculator = DirectModel(data, kernel)
 
     n_pts = len(param_chunk)
@@ -266,7 +330,7 @@ class ModelEvaluator:
             default_params: Optional custom default parameter values.
         """
         self.model_name = model_name
-        self.model = load_model(model_name)
+        self.model = load_kernel_model(model_name)
 
         if data is None:
             self.data, gen_p = generate_synthetic_data(model_name)
@@ -283,6 +347,8 @@ class ModelEvaluator:
         self.default_params: Dict[str, float] = {}
 
         for p in self.model.info.parameters.kernel_parameters:
+            if p.name in ("B_radius_effective", "radius_effective"):
+                continue
             self.param_info[p.name] = p
             low = p.limits[0] if (p.limits and np.isfinite(p.limits[0])) else 0.0
             high = p.limits[1] if (p.limits and np.isfinite(p.limits[1])) else 1e6
@@ -290,6 +356,8 @@ class ModelEvaluator:
             self.default_params[p.name] = float(p.default)
 
         for p in self.model.info.parameters.common_parameters:
+            if p.name in ("B_radius_effective", "radius_effective"):
+                continue
             self.param_info[p.name] = p
             low = p.limits[0] if (p.limits and np.isfinite(p.limits[0])) else 0.0
             high = p.limits[1] if (p.limits and np.isfinite(p.limits[1])) else 1e6
@@ -300,20 +368,52 @@ class ModelEvaluator:
         if default_params:
             self.default_params.update(default_params)
 
+        for re_p in ("B_radius_effective", "radius_effective"):
+            self.default_params.pop(re_p, None)
+            self.param_info.pop(re_p, None)
+            self.param_bounds.pop(re_p, None)
+
+        # Fix discrete mode parameters to 1.0 (non-fittable calculation modes)
+        for mode_p in (
+            "B_structure_factor_mode",
+            "B_radius_effective_mode",
+            "structure_factor_mode",
+            "radius_effective_mode",
+        ):
+            if mode_p in self.default_params:
+                self.default_params[mode_p] = 1.0
+
         self._inv_dy_sq = 1.0 / (self.data.dy ** 2)
         self._n_data = len(self.data.x)
 
     def get_fitable_1d_parameters(self) -> List[str]:
         """
         Return all available parameters for 1D scattering curve evaluation,
-        excluding 2D-only orientation angles.
+        excluding 2D-only orientation angles, non-fittable discrete calculation modes,
+        and internally computed parameters (e.g. radius_effective).
         """
+        non_fitable = {
+            "B_structure_factor_mode",
+            "B_radius_effective_mode",
+            "structure_factor_mode",
+            "radius_effective_mode",
+            "B_radius_effective",
+            "radius_effective",
+        }
         params = []
         for p in self.model.info.parameters.kernel_parameters:
-            if getattr(p, "type", None) != "orientation":
+            if (
+                p.name not in non_fitable
+                and getattr(p, "type", None) != "orientation"
+                and not p.name.endswith("_mode")
+            ):
                 params.append(p.name)
         for p in self.model.info.parameters.common_parameters:
-            if p.name not in params:
+            if (
+                p.name not in params
+                and p.name not in non_fitable
+                and not p.name.endswith("_mode")
+            ):
                 params.append(p.name)
         return params
 
@@ -331,11 +431,33 @@ class ModelEvaluator:
             low = max(raw_b[0], -5.0)
             high = min(raw_b[1], 20.0)
         elif "scale" in p:
-            low = max(raw_b[0], 1e-4)
+            min_scale = 1e-8 if (val > 0 and val < 1e-4) else 1e-4
+            low = max(raw_b[0], min_scale)
             high = min(raw_b[1], 1000.0)
         elif "background" in p:
             low = max(raw_b[0], 0.0)
             high = min(raw_b[1], 10.0)
+        elif "power" in p:
+            low = max(raw_b[0], 0.0)
+            high = min(raw_b[1], 10.0)
+        elif "volfraction" in p:
+            low = max(raw_b[0], 1e-4)
+            high = min(raw_b[1], 0.74)
+        elif "charge" in p:
+            low = max(raw_b[0], 1e-4)
+            high = min(raw_b[1], 200.0)
+        elif "temperature" in p:
+            low = max(raw_b[0], 100.0)
+            high = min(raw_b[1], 450.0)
+        elif "dielectconst" in p:
+            low = max(raw_b[0], 1.0)
+            high = min(raw_b[1], 100.0)
+        elif "stickiness" in p:
+            low = max(raw_b[0], 0.0)
+            high = min(raw_b[1], 1.0)
+        elif "perturb" in p:
+            low = max(raw_b[0], 0.01)
+            high = min(raw_b[1], 0.1)
         else:
             low = max(raw_b[0], 1e-4 if val > 0 else -100.0)
             high = min(raw_b[1], max(val * 100.0, 100.0))
